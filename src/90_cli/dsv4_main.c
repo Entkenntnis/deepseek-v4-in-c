@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "dsv4_serve_int.h"
 #include "dsv4_threads.h"
@@ -22,13 +24,17 @@ typedef struct {
     int         budget_auto;
     int         context_tokens;
     int         default_generation;
+    int         sample;
 } Options;
 
 static void usage(FILE *out, const char *prog)
 {
     fprintf(out,
             "usage: %s --model <dir> --trunk <dir> "
-            "[--budget GB|auto] [--ctx N] [--gen N]\n"
+            "[--budget GB|auto] [--ctx N] [--gen N] [--sample]\n"
+            "\n"
+            "  --sample   sample decoder tokens (temp 1.0, top_p 1.0, random\n"
+            "             seed) instead of greedy argmax; used by the TUI for chat\n"
             "\n"
             "Speaks a line protocol on stdin/stdout: one command or event per\n"
             "line, whitespace-separated key=value fields, strings as hex:... .\n"
@@ -52,6 +58,7 @@ static int parse_options(int argc, char **argv, Options *o)
     o->budget_auto = 0;
     o->context_tokens = 8192;
     o->default_generation = 128;
+    o->sample = 0;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--model") && i + 1 < argc) {
@@ -66,6 +73,8 @@ static int parse_options(int argc, char **argv, Options *o)
             o->context_tokens = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--gen") && i + 1 < argc) {
             o->default_generation = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--sample")) {
+            o->sample = 1;
         } else if (!strcmp(argv[i], "--help")) {
             usage(stdout, prog);
             return PARSE_HELP;
@@ -137,6 +146,14 @@ int main(int argc, char **argv)
                         "(see stderr for the loader's message)");
         dsv4_engine_free(&engine);
         return EXIT_FAILURE;
+    }
+    if (opt.sample) {
+        engine.sample_temp = 1.0f;
+        engine.sample_top_p = 1.0f;
+        engine.sample_rng = (uint64_t)time(NULL)
+                            ^ ((uint64_t)getpid() << 32)
+                            ^ (uint64_t)clock();
+        if (engine.sample_rng == 0) engine.sample_rng = 0x9e3779b97f4a7c15ULL;
     }
 
     dsv4_emit_ready(&engine, "ready");

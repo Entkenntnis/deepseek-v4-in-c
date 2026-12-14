@@ -40,6 +40,9 @@ int dsv4_engine_init(Engine *e, const char *model, const char *trunkdir,
     memset(e, 0, sizeof *e);
     e->model_dir = model;
     e->gen_default = gen_default;
+    e->sample_temp = 0.0f;          /* greedy unless a command asks for sampling */
+    e->sample_top_p = 1.0f;
+    e->sample_rng = 0x9e3779b97f4a7c15ULL;
 
     if (ctx < 512) ctx = 512;
     e->maxpos = ctx;

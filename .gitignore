@@ -6,3 +6,4 @@ __pycache__/
 .env.local
 src-callgraph.svg
 src-callgraph.dot
+/qw4

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* dsv4_decode.c - the greedy decode loop after a turn has been prefilled. */
+/* dsv4_decode.c - the decode loop after a turn has been prefilled. Greedy by
+ * default (temp <= 0); --sample configures temperature + nucleus sampling for
+ * interactive chat. */
 #include <math.h>
 #include <string.h>
 
@@ -124,12 +126,83 @@ static void hc_head(float *y, const float *x, const DSV4HcW *w,
     }
 }
 
-/* Greedy sample: only the argmax is needed by any default view. */
+/* SplitMix64: tiny, allocation-free RNG for token sampling. */
+static uint64_t sample_rng_next(Engine *e)
+{
+    uint64_t z = (e->sample_rng += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static float sample_uniform(Engine *e)
+{
+    return (float)((sample_rng_next(e) >> 11) * (1.0 / 9007199254740992.0));
+}
+
 static int argmax(const float *lg, int n)
 {
     int best = 0;
     for (int v = 1; v < n; v++) if (lg[v] > lg[best]) best = v;
     return best;
+}
+
+/* Pick the next token from the head logits. For temperature > 0 the weights
+ * are rewritten into e->logits as unnormalised exp((logit-max)/temp); logits
+ * are not used again after sampling. top_p == 1 is plain categorical sampling
+ * over the whole vocabulary. top_p < 1 keeps the nucleus by binary-searching
+ * the probability cutoff, then samples from the surviving mass. */
+static int sample_next(Engine *e)
+{
+    const int n = e->c.vocab;
+    float *lg = e->logits;
+    const float temp = e->sample_temp;
+
+    if (temp <= 0.0f) return argmax(lg, n);
+
+    float mx = lg[0];
+    for (int i = 1; i < n; i++) if (lg[i] > mx) mx = lg[i];
+    const float inv = 1.0f / temp;
+    double sum = 0.0;
+    for (int i = 0; i < n; i++) {
+        const float w = expf((lg[i] - mx) * inv);
+        lg[i] = w;
+        sum += (double)w;
+    }
+    if (!(sum > 0.0) || !isfinite(sum)) return argmax(lg, n);
+
+    const float top_p = e->sample_top_p;
+    if (top_p > 0.0f && top_p < 1.0f) {
+        /* Threshold on unnormalised weight. Find the largest cutoff whose
+         * surviving mass is still at least top_p * sum. Kept mass shrinks as
+         * the cutoff rises, so a passing mid moves lo up. */
+        double lo = 0.0, hi = sum;
+        for (int it = 0; it < 40; it++) {
+            const double mid = 0.5 * (lo + hi);
+            double kept = 0.0;
+            for (int i = 0; i < n; i++)
+                if ((double)lg[i] >= mid) kept += (double)lg[i];
+            if (kept >= (double)top_p * sum) lo = mid;
+            else hi = mid;
+        }
+        const double cut = lo;
+        double kept = 0.0;
+        for (int i = 0; i < n; i++) {
+            if ((double)lg[i] < cut) lg[i] = 0.0f;
+            else kept += (double)lg[i];
+        }
+        if (kept > 0.0) sum = kept;
+    }
+
+    double r = (double)sample_uniform(e) * sum;
+    int last = 0;
+    for (int i = 0; i < n; i++) {
+        if (lg[i] <= 0.0f) continue;
+        last = i;
+        r -= (double)lg[i];
+        if (r <= 0.0) return i;
+    }
+    return last;
 }
 
 /* Run the output head on whatever residual stream is in e->h. Shared by
@@ -144,7 +217,7 @@ void dsv4_head_from_h(Engine *e, int32_t *best)
     DSV4QMat head = { e->mb.w.head, NULL, DSV4_WBF16, e->c.vocab, d, 0, 0 };
     dsv4_mmq(e->logits, e->xh, &head);
     e->head_s += dsv4_now_s() - th;
-    if (best) *best = argmax(e->logits, e->c.vocab);
+    if (best) *best = sample_next(e);
 }
 
 int dsv4_forward(Engine *e, int32_t tid, int pos, int want_logits,

@@ -163,6 +163,7 @@ class AppBase:
                 "--budget", DEFAULT_BUDGET,
                 "--ctx", str(DEFAULT_CTX),
                 "--gen", str(DEFAULT_GEN),
+                "--sample",
             ]
             self.backend = RealBackend(argv, self.sink, self.tokenizer)
         self.backend.start()

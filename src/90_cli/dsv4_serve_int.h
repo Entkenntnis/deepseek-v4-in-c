@@ -54,6 +54,12 @@ typedef struct {
 
     int              gen_default;
 
+    /* Decode sampler. temp <= 0 is greedy (the regression/benchmark default);
+     * the TUI sends temp=1, top_p=1 for chat. top_p is in (0, 1], 1 = off. */
+    float            sample_temp;
+    float            sample_top_p;
+    uint64_t         sample_rng;
+
     /* Scratch buffer for token ids parsed out of one command line. */
     int32_t         *in_ids;
     int              in_cap;

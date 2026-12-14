@@ -33,13 +33,16 @@ VK_SPV   := build/gemm_fp8.spv build/gemm_bf16.spv build/gemm_fp4.spv \
             build/swiglu.spv
 VK_SPV_H := $(patsubst build/%.spv,build/%_spv.h,$(VK_SPV))
 
-.PHONY: test serve tui demo e2e prefill kv clean
+.PHONY: test serve server tui demo e2e prefill kv clean
 .SECONDARY: $(TEST_OBJ) $(REF_OBJ)
 
 test: $(TEST_BIN)
 	@set -e; for t in $(TEST_BIN); do echo; ./$$t; done
 
 serve: $(BIN)/dsv4-serve
+
+server:
+	python3 server/dummy_server.py
 
 tui: serve
 	python3 tui/dsv4_tui.py
