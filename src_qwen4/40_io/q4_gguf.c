@@ -702,7 +702,8 @@ static void quantize_dense(q4_model *m)
     const char *e = getenv("QW4_DENSE_Q4");
     int do_hc, do_gdn, do_sa, do_sh;
     int l;
-    if (!e || e[0] == '0') return;
+    if (!e) e = "gdn";
+    if (e[0] == '0') return;
     if (strcmp(e, "all") == 0) {
         do_hc = do_gdn = do_sa = do_sh = 1;
     } else {

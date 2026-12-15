@@ -45,9 +45,10 @@ Performance controls:
   (`bench/qwen4_decode.py` now defaults to the same shape).
 - `QW4_PROFILE=1 bin/qwen4 ...` prints per-phase decode milliseconds per token
   to stderr (`profile hc=... moe_routed=...`); it is off by default.
-- Lossy fast paths are opt-in. By default the engine keeps the original GGUF
-  weights and float activations.
-  - `QW4_ACT_I8=1` enables the AVX-VNNI kernels with per-32 int8 activations.
-  - `QW4_DENSE_Q4=hc+gdn` also converts dense HC/GDN matrices to a per-32
-    asymmetric 4-bit block format at load time; `all` includes attention and
-    shared-expert dense matrices. `0` leaves weights unchanged.
+- Lossy fast paths default to the measured-safe subset:
+  - AVX-VNNI with per-32 int8 activations is enabled. `QW4_ACT_I8=0` disables
+    it and restores the float-activation path.
+  - Dense GDN projections are converted at load time to a per-32 asymmetric
+    4-bit block format (`QW4_DENSE_Q4=gdn`, the default). `QW4_DENSE_Q4=0`
+    keeps the original GGUF weights; `hc`, `hc+gdn`, and `all` are available
+    but measured worse for quality (HC conversion is the sensitive part).

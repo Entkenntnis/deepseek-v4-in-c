@@ -425,7 +425,7 @@ static int q4_act_i8_enabled(void)
     static int cached = -1;
     if (cached < 0) {
         const char *e = getenv("QW4_ACT_I8");
-        cached = (e && e[0] && e[0] != '0') ? 1 : 0;
+        cached = (e && e[0] == '0') ? 0 : 1;
     }
     return cached;
 }
