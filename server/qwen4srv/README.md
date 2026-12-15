@@ -28,7 +28,7 @@ Modules:
 - `proto.py` – line protocol encode/decode (`generate`, `token`, `done`, ...).
 - `tokenizer.py` – local byte-level BPE tokenizer from `tokenizer.json`
   (Qwen4 split regex emulated with `unicodedata`; incremental UTF-8 detokenizer).
-- `chat.py` – text-only Qwen4 chat template (thinking disabled).
+- `chat.py` – text-only Qwen4 chat template (thinking enabled, reasoning effort low).
 - `engine.py` – `bin/qwen4` subprocess manager and generation lock.
 - `openai.py` – request validation, prompt/history handling, stop sequences,
   response and SSE chunk construction.
@@ -38,3 +38,16 @@ Modules:
 Engine invocation: `[bin/qwen4, "--model", <model_dir>, "--ctx", <ctx>]`.
 Main GGUF is located via `gguf.json["gguf"]` (fallback: first recursively
 sorted `*.gguf`) for diagnostics, while the engine receives the model directory.
+
+Performance controls:
+
+- `make bench-qwen4-64` runs the fixed prefill-64 / decode-64 benchmark
+  (`bench/qwen4_decode.py` now defaults to the same shape).
+- `QW4_PROFILE=1 bin/qwen4 ...` prints per-phase decode milliseconds per token
+  to stderr (`profile hc=... moe_routed=...`); it is off by default.
+- Lossy fast paths are opt-in. By default the engine keeps the original GGUF
+  weights and float activations.
+  - `QW4_ACT_I8=1` enables the AVX-VNNI kernels with per-32 int8 activations.
+  - `QW4_DENSE_Q4=hc+gdn` also converts dense HC/GDN matrices to a per-32
+    asymmetric 4-bit block format at load time; `all` includes attention and
+    shared-expert dense matrices. `0` leaves weights unchanged.

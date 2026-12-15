@@ -251,21 +251,28 @@ class ServerTUI:
             done = int(rec.get("prefill_done") or 0)
             if total > 0:
                 done = min(done, total)
+                cached_total = max(0, int(rec.get("cached_tokens") or 0))
+                cached = min(cached_total, done)
+                computed = max(0, done - cached)
                 frac = done / total
                 bar_w = max(8, min(30, w - 64))
                 fill = int(round(frac * bar_w))
                 bar = "#" * fill + "-" * (bar_w - fill)
                 elapsed = float(rec.get("prefill_elapsed") or 0.0)
-                if rec.get("request_start") is not None and rec.get("status") == "prefill":
-                    elapsed = max(elapsed, now - rec["request_start"])
-                rate = done / elapsed if done > 0 and elapsed > 1e-9 else 0.0
+                if (elapsed <= 0.0 and rec.get("request_start") is not None
+                        and rec.get("status") == "prefill"):
+                    elapsed = max(0.0, now - rec["request_start"])
+                rate = computed / elapsed if computed > 0 and elapsed > 1e-9 else 0.0
                 finished = bool(rec.get("prefill_s")) or done >= total
-                cached = int(rec.get("cached_tokens") or 0)
                 pre = f"  Prefill [{bar}] {done}/{total} ({frac*100:3.0f}%)  "
-                if cached:
-                    pre += f"cache {rec.get('cache_source', '?')}:{cached}  "
+                if cached_total:
+                    pre += f"cache {rec.get('cache_source', '?')}:{cached_total}  "
                 if finished:
-                    pre += f"done in {float(rec.get('prefill_s') or elapsed):.2f}s  ({rate:.2f} tok/s)"
+                    secs = float(rec.get("prefill_s") or elapsed)
+                    final_computed = max(0, total - min(cached_total, total))
+                    final_rate = (final_computed / secs
+                                  if final_computed > 0 and secs > 1e-9 else 0.0)
+                    pre += f"done in {secs:.2f}s  ({final_rate:.2f} tok/s)"
                 else:
                     eta = (total - done) / rate if rate > 0 else 0.0
                     pre += f"{rate:.2f} tok/s  {elapsed:.1f}s  ETA {eta:.1f}s"

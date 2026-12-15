@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -614,6 +615,139 @@ static int bind_model(q4_model *m, char *err, size_t errlen)
     return 0;
 }
 
+static int add_owned(q4_model *m, uint8_t *p)
+{
+    if (m->n_owned == m->cap_owned) {
+        int cap = m->cap_owned ? m->cap_owned * 2 : 32;
+        uint8_t **v = (uint8_t **)realloc(m->owned, (size_t)cap * sizeof(*v));
+        if (!v) return -1;
+        m->owned = v; m->cap_owned = cap;
+    }
+    m->owned[m->n_owned++] = p;
+    return 0;
+}
+
+static uint16_t f32_to_half(float f)
+{
+    uint32_t x, sign, exp, mant;
+    int e;
+    memcpy(&x, &f, 4);
+    sign = (x >> 16) & 0x8000u;
+    exp = (x >> 23) & 0xFFu;
+    mant = x & 0x7FFFFFu;
+    if (exp == 0xFFu) return (uint16_t)(sign | 0x7C00u | (mant ? 1u : 0u));
+    e = (int)exp - 127 + 15;
+    if (e >= 31) return (uint16_t)(sign | 0x7C00u);
+    if (e <= 0) {
+        if (e < -10) return (uint16_t)sign;
+        mant |= 0x800000u;
+        mant >>= (unsigned)(14 - e);
+        return (uint16_t)(sign | ((mant + 0x1000u) >> 13));
+    }
+    mant += 0x1000u;
+    if (mant & 0x800000u) { mant = 0; e++; }
+    if (e >= 31) return (uint16_t)(sign | 0x7C00u);
+    return (uint16_t)(sign | ((uint32_t)e << 10) | (mant >> 13));
+}
+
+static void quantize_dense_mat(q4_model *m, q4_mat *mat)
+{
+    int rows = mat->rows, cols = mat->cols, r, b, j;
+    uint64_t old_rb;
+    int new_rb;
+    uint8_t *out;
+    float row[Q4_ACT_MAXCOLS];
+    if (!mat->p || rows <= 0 || cols <= 0 || cols % 32 || cols > Q4_ACT_MAXCOLS)
+        return;
+    if (mat->type != Q4_Q8_0 && mat->type != Q4_Q6_K && mat->type != Q4_Q5_K)
+        return;
+    old_rb = q4_row_bytes(mat->type, cols);
+    new_rb = (cols / 32) * 20;
+    out = (uint8_t *)malloc((size_t)rows * (size_t)new_rb);
+    if (!out) return;
+    if (add_owned(m, out) != 0) { free(out); return; }
+    for (r = 0; r < rows; r++) {
+        const uint8_t *src = mat->p + (size_t)r * (size_t)old_rb;
+        uint8_t *dst = out + (size_t)r * (size_t)new_rb;
+        q4_dequant_row(row, mat->type, src, cols);
+        for (b = 0; b < cols / 32; b++) {
+            const float *v = row + b * 32;
+            float vmin = v[0], vmax = v[0], d;
+            uint8_t *blk = dst + (size_t)b * 20;
+            for (j = 1; j < 32; j++) {
+                if (v[j] < vmin) vmin = v[j];
+                if (v[j] > vmax) vmax = v[j];
+            }
+            d = (vmax - vmin) / 15.0f;
+            if (d < 1e-12f) d = 1e-12f;
+            blk[0] = (uint8_t)(f32_to_half(d) & 0xFF);
+            blk[1] = (uint8_t)(f32_to_half(d) >> 8);
+            blk[2] = (uint8_t)(f32_to_half(vmin) & 0xFF);
+            blk[3] = (uint8_t)(f32_to_half(vmin) >> 8);
+            for (j = 0; j < 16; j++) {
+                int q0 = (int)lrintf((v[j] - vmin) / d);
+                int q1 = (int)lrintf((v[j + 16] - vmin) / d);
+                if (q0 < 0) q0 = 0; else if (q0 > 15) q0 = 15;
+                if (q1 < 0) q1 = 0; else if (q1 > 15) q1 = 15;
+                blk[4 + j] = (uint8_t)(q0 | (q1 << 4));
+            }
+        }
+    }
+    mat->p = out;
+    mat->type = Q4_D32;
+}
+
+static void quantize_dense(q4_model *m)
+{
+    const char *e = getenv("QW4_DENSE_Q4");
+    int do_hc, do_gdn, do_sa, do_sh;
+    int l;
+    if (!e || e[0] == '0') return;
+    if (strcmp(e, "all") == 0) {
+        do_hc = do_gdn = do_sa = do_sh = 1;
+    } else {
+        do_hc = strstr(e, "hc") != NULL;
+        do_gdn = strstr(e, "gdn") != NULL;
+        do_sa = strstr(e, "sa") != NULL;
+        do_sh = strstr(e, "sh") != NULL;
+    }
+    if (do_hc) {
+        quantize_dense_mat(m, &m->hc_head.up);
+        quantize_dense_mat(m, &m->hc_head.down);
+    }
+    for (l = 0; l < m->cfg.n_layer; l++) {
+        q4_layer *L = &m->layers[l];
+        if (do_hc) {
+            quantize_dense_mat(m, &L->hc_attn.up);
+            quantize_dense_mat(m, &L->hc_attn.down);
+            quantize_dense_mat(m, &L->hc_ffn.up);
+            quantize_dense_mat(m, &L->hc_ffn.down);
+        }
+        if (L->is_linear) {
+            if (do_gdn) {
+                quantize_dense_mat(m, &L->qk);
+                quantize_dense_mat(m, &L->v);
+                quantize_dense_mat(m, &L->a);
+                quantize_dense_mat(m, &L->b);
+                quantize_dense_mat(m, &L->z);
+                quantize_dense_mat(m, &L->out);
+            }
+        } else if (do_sa) {
+            quantize_dense_mat(m, &L->wq);
+            quantize_dense_mat(m, &L->wk);
+            quantize_dense_mat(m, &L->wv);
+            quantize_dense_mat(m, &L->wo);
+            quantize_dense_mat(m, &L->idx_q);
+            quantize_dense_mat(m, &L->idx_k);
+        }
+        if (do_sh) {
+            quantize_dense_mat(m, &L->sh_gate);
+            quantize_dense_mat(m, &L->sh_up);
+            quantize_dense_mat(m, &L->sh_down);
+        }
+    }
+}
+
 int q4_model_load(const char *path, q4_model *m, char *err, size_t errlen)
 {
     char **files = NULL;
@@ -646,6 +780,7 @@ int q4_model_load(const char *path, q4_model *m, char *err, size_t errlen)
         if (m->cfg.n_layer > 40 && maxl >= 0) m->cfg.n_layer = maxl; /* drop MTP block */
     }
     if (bind_model(m, err, errlen) != 0) { q4_model_free(m); return -1; }
+    quantize_dense(m);
     return 0;
 }
 
@@ -655,6 +790,8 @@ void q4_model_free(q4_model *m)
     for (int i = 0; i < m->n_maps; i++)
         if (m->maps[i]) munmap(m->maps[i], m->map_sizes[i]);
     free(m->maps); free(m->map_sizes);
+    for (int i = 0; i < m->n_owned; i++) free(m->owned[i]);
+    free(m->owned);
     free(m->tensors); free(m->layers);
     memset(m, 0, sizeof(*m));
 }

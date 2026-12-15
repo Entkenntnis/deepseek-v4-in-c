@@ -236,6 +236,9 @@ float q4_row_dot(const float *x, const q4_mat *m, int row)
     if (cols <= Q4_BATCH_MAXCOLS) {
         if (m->type == Q4_F32)
             return q4_dot_f32(x, (const float *)p, cols);
+        if (m->type == Q4_Q8_0 || m->type == Q4_Q4_K ||
+            m->type == Q4_Q5_K || m->type == Q4_Q6_K)
+            return q4_dot_qrow(x, m->type, p, cols);
         {
             float rowbuf[Q4_BATCH_MAXCOLS];
             q4_dequant_row(rowbuf, m->type, p, cols);
@@ -260,17 +263,90 @@ float q4_row_dot(const float *x, const q4_mat *m, int row)
 void q4_matvec_ex(float *out, const q4_mat *m, const float *x, int row0, int row1)
 {
     int rows = row1 - row0, r;
+    uint64_t rb = q4_row_bytes(m->type, m->cols);
+    unsigned char scratch[Q4_ACT_SCRATCH_MAX];
+    q4_act act;
+    int use_act = q4_act_supported(m->type, m->cols);
     if (rows <= 0) return;
+    if (use_act) q4_act_pack(&act, x, m->cols, scratch);
 #ifdef _OPENMP
     if (rows >= 8)
 #pragma omp parallel for schedule(guided,8)
 #endif
-    for (r = 0; r < rows; r++) out[r] = q4_row_dot(x, m, row0 + r);
+    for (r = 0; r < rows; r++) {
+#if defined(__GNUC__)
+        if (rows >= 4096 && rb > 0 && rb <= 4096 &&
+            (size_t)(row0 + r + 2) < (size_t)row1) {
+            const uint8_t *np = m->p + (size_t)(row0 + r + 2) * (size_t)rb;
+            size_t off;
+            for (off = 0; off < (size_t)rb; off += 64)
+                __builtin_prefetch(np + off, 0, 1);
+        }
+#endif
+        out[r] = use_act ? q4_row_dot_act(&act, m, row0 + r)
+                         : q4_row_dot(x, m, row0 + r);
+    }
 }
 
 void q4_matvec(float *out, const q4_mat *m, const float *x)
 {
     q4_matvec_ex(out, m, x, 0, m->rows);
+}
+
+void q4_matvec_bundle(const q4_matvec_job *jobs, int n_jobs)
+{
+    int j;
+    q4_act *acts;
+    void **scratch;
+    int *use;
+    if (!jobs || n_jobs <= 0) return;
+    acts = (q4_act *)calloc((size_t)n_jobs, sizeof(*acts));
+    scratch = (void **)calloc((size_t)n_jobs, sizeof(*scratch));
+    use = (int *)calloc((size_t)n_jobs, sizeof(*use));
+    if (acts && scratch && use) {
+        for (j = 0; j < n_jobs; j++) {
+            const q4_mat *m = jobs[j].m;
+            if (!q4_act_supported(m->type, m->cols)) continue;
+            scratch[j] = malloc(q4_act_scratch_bytes(m->cols));
+            if (!scratch[j]) continue;
+            q4_act_pack(&acts[j], jobs[j].x, m->cols, scratch[j]);
+            use[j] = 1;
+        }
+    } else {
+        free(acts); free(scratch); free(use);
+        acts = NULL; scratch = NULL; use = NULL;
+    }
+#ifdef _OPENMP
+#pragma omp parallel
+    {
+        int jj;
+        for (jj = 0; jj < n_jobs; jj++) {
+            const q4_mat *m = jobs[jj].m;
+            float *out = jobs[jj].out;
+            const float *x = jobs[jj].x;
+            int r, rows = m->rows;
+            if (rows < 8) continue;
+#pragma omp for schedule(guided, 8) nowait
+            for (r = 0; r < rows; r++)
+                out[r] = (use && use[jj]) ? q4_row_dot_act(&acts[jj], m, r)
+                                          : q4_row_dot(x, m, r);
+        }
+    }
+#endif
+    for (j = 0; j < n_jobs; j++) {
+        const q4_mat *m = jobs[j].m;
+        float *out = jobs[j].out;
+        const float *x = jobs[j].x;
+        int r, rows = m->rows;
+        if (rows >= 8) continue;
+        for (r = 0; r < rows; r++)
+            out[r] = (use && use[j]) ? q4_row_dot_act(&acts[j], m, r)
+                                     : q4_row_dot(x, m, r);
+    }
+    if (scratch) {
+        for (j = 0; j < n_jobs; j++) free(scratch[j]);
+    }
+    free(acts); free(scratch); free(use);
 }
 
 /* Batched matmul: dequantise each weight row once per token tile and reuse it

@@ -95,7 +95,16 @@ def _normalize_messages(messages: Any) -> list[dict[str, Any]]:
         content = render_content(msg.get("content"))
         if role == "assistant":
             calls = _normalize_tool_calls(msg.get("tool_calls"))
-            out.append({"role": role, "content": content, "tool_calls": calls})
+            raw_reasoning = msg.get("reasoning_content")
+            if raw_reasoning is None:
+                raw_reasoning = msg.get("reasoning")
+            reasoning = "" if raw_reasoning is None else render_content(raw_reasoning)
+            out.append({
+                "role": role,
+                "content": content,
+                "reasoning": reasoning,
+                "tool_calls": calls,
+            })
         elif role == "tool":
             cid = msg.get("tool_call_id")
             out.append({
@@ -134,11 +143,14 @@ def _render_parts_tagged(messages: Any, tools: Any = None, tool_choice: Any = "a
            and norm_msgs[n_leading_sys]["role"] == "system"):
         n_leading_sys += 1
 
-    tools_boundary = bool(active_tools) and n_leading_sys == 0
+    tools_boundary = n_leading_sys == 0
+    yield True, (
+        "<|im_start|>system\n"
+        "Reasoning effort is set to low."
+    ), False
     if active_tools:
         yield True, (
-            "<|im_start|>system\n"
-            "Reasoning effort is set to off.\n\n"
+            "\n\n"
             "# Tools\n\n"
             "You may call one or more functions to assist with the user query.\n\n"
             "You are provided with function signatures within <tools></tools> XML tags:\n"
@@ -161,7 +173,7 @@ def _render_parts_tagged(messages: Any, tools: Any = None, tool_choice: Any = "a
         directive = _tool_directive(tool_choice)
         if directive:
             yield True, directive, False
-        yield True, "<|im_end|>\n", tools_boundary
+    yield True, "<|im_end|>\n", tools_boundary
 
     for idx, msg in enumerate(norm_msgs):
         role = msg["role"]
@@ -172,8 +184,12 @@ def _render_parts_tagged(messages: Any, tools: Any = None, tool_choice: Any = "a
             yield False, content, False
             yield True, "<|im_end|>\n", bool(is_last_leading_sys and role == "system")
         elif role == "assistant":
-            yield True, "<|im_start|>assistant\n<think></think>", False
-            yield False, content, False
+            reasoning = (msg.get("reasoning") or "").strip()
+            yield True, "<|im_start|>assistant\n<think>", False
+            if reasoning:
+                yield False, reasoning, False
+            yield True, "</think>", False
+            yield False, content.strip(), False
             for call in msg.get("tool_calls") or []:
                 yield True, "<tool_call>\n<function=", False
                 yield False, call["name"], False
@@ -194,7 +210,7 @@ def _render_parts_tagged(messages: Any, tools: Any = None, tool_choice: Any = "a
             yield False, content, False
             yield True, "\n<|im_end|>\n", False
 
-    yield True, "<|im_start|>assistant\n<think></think>", False
+    yield True, "<|im_start|>assistant\n<think>", False
 
 
 def _render_parts(messages: Any, tools: Any = None, tool_choice: Any = "auto"
@@ -210,7 +226,7 @@ def _render_parts(messages: Any, tools: Any = None, tool_choice: Any = "auto"
 
 
 def render_text(messages: Any, tools: Any = None, tool_choice: Any = "auto") -> str:
-    """Render messages to the plain Qwen4 prompt string (thinking disabled)."""
+    """Render messages to the plain Qwen4 prompt string (thinking enabled)."""
     return "".join(text for _, text in _render_parts(messages, tools, tool_choice))
 
 

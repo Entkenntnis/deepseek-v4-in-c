@@ -105,38 +105,20 @@ static void gdn_batch(q4_state *s, int l, int n_tok)
     q4_matmul_batch(s->b_proj, &L->out, s->b_gout, n_tok);
 }
 
-static void sa_batch(q4_state *s, int l, int n_tok, int pos0)
+static int sa_batch(q4_state *s, int l, int n_tok, int pos0)
 {
     const q4_layer *L = &s->m->layers[l];
-    const q4_cfg *c = &s->m->cfg;
-    int hd = c->head_dim;
-    int sq_dim = c->q_heads * hd;
-    int kvd = c->kv_heads * hd;
-    int sqg_stride = 2 * sq_dim;
-    int idx_q_dim = c->idx_heads * c->idx_head_dim;
-    int idx_k_dim = c->idx_head_dim;
-    int t, h;
+    int r;
 
     q4_matmul_batch(s->b_sqg, &L->wq, s->b_xn, n_tok);
     q4_matmul_batch(s->b_sk, &L->wk, s->b_xn, n_tok);
     q4_matmul_batch(s->b_sv, &L->wv, s->b_xn, n_tok);
     q4_matmul_batch(s->b_sidx_q, &L->idx_q, s->b_xn, n_tok);
     q4_matmul_batch(s->b_sidx_k, &L->idx_k, s->b_xn, n_tok);
-    for (t = 0; t < n_tok; t++) {
-        const float *sqg = s->b_sqg + (size_t)t * sqg_stride;
-        for (h = 0; h < c->q_heads; h++) {
-            memcpy(s->sq + (size_t)h * hd, sqg + (size_t)h * 2 * hd, (size_t)hd * 4);
-            memcpy(s->sgate + (size_t)h * hd,
-                   sqg + (size_t)h * 2 * hd + hd, (size_t)hd * 4);
-        }
-        memcpy(s->skv, s->b_sk + (size_t)t * kvd, (size_t)kvd * 4);
-        memcpy(s->skv + kvd, s->b_sv + (size_t)t * kvd, (size_t)kvd * 4);
-        memcpy(s->sidx_q, s->b_sidx_q + (size_t)t * idx_q_dim, (size_t)idx_q_dim * 4);
-        memcpy(s->sidx_k, s->b_sidx_k + (size_t)t * idx_k_dim, (size_t)idx_k_dim * 4);
-        q4_sa_attend(s, l, pos0 + t);
-        memcpy(s->b_so + (size_t)t * sq_dim, s->so, (size_t)sq_dim * 4);
-    }
+    r = q4_sa_prefill_batch(s, l, pos0, n_tok);
+    if (r != 0) return r;
     q4_matmul_batch(s->b_proj, &L->wo, s->b_so, n_tok);
+    return 0;
 }
 
 static void moe_batch(q4_state *s, int l, int n_tok)
@@ -262,7 +244,8 @@ static void moe_batch(q4_state *s, int l, int n_tok)
     }
 }
 
-int q4_prefill_chunk(q4_state *s, const int *tokens, int n_tok, int want_logits)
+int q4_prefill_chunk(q4_state *s, const int *tokens, int n_tok, int want_logits,
+                     q4_prefill_progress_fn progress, void *progress_user)
 {
     const q4_model *m = s->m;
     const q4_cfg *c = &m->cfg;
@@ -295,12 +278,19 @@ int q4_prefill_chunk(q4_state *s, const int *tokens, int n_tok, int want_logits)
 
         hc_mix_batch(s, &L->hc_attn, s->b_res, n_tok, s->b_xn, s->b_inject);
         if (L->is_linear) gdn_batch(s, l, n_tok);
-        else sa_batch(s, l, n_tok, pos0);
+        else {
+            int r = sa_batch(s, l, n_tok, pos0);
+            if (r != 0) return r;
+        }
         hc_combine_batch(s, s->b_res, s->b_proj, s->b_inject, n_tok);
 
         hc_mix_batch(s, &L->hc_ffn, s->b_res, n_tok, s->b_xn, s->b_inject);
         moe_batch(s, l, n_tok);
         hc_combine_batch(s, s->b_res, s->b_moe_out, s->b_inject, n_tok);
+        if (progress) {
+            int done_tokens = (int)((long long)n_tok * (l + 1) / c->n_layer);
+            progress(progress_user, l + 1, c->n_layer, done_tokens, n_tok);
+        }
     }
 
     s->pos = pos0 + n_tok;

@@ -386,6 +386,60 @@ class StopBuffer:
         return "", False
 
 
+class ReasoningSplitter:
+    """Incrementally split <think> reasoning from the final assistant content."""
+
+    CLOSE = "</think>"
+    OPEN = "<think>"
+
+    def __init__(self):
+        self.in_reasoning = True
+        self.content_started = False
+        self._prefix_checked = False
+        self.buf = ""
+
+    def feed(self, text: str) -> tuple[str, str]:
+        if not self.in_reasoning:
+            return "", self._content_text(text)
+        self.buf += text
+        if not self._prefix_checked:
+            if len(self.buf) < len(self.OPEN) and self.OPEN.startswith(self.buf):
+                return "", ""
+            if self.buf.startswith(self.OPEN):
+                self.buf = self.buf[len(self.OPEN):]
+            self._prefix_checked = True
+        idx = self.buf.find(self.CLOSE)
+        if idx >= 0:
+            reasoning = self.buf[:idx]
+            rest = self.buf[idx + len(self.CLOSE):]
+            self.buf = ""
+            self.in_reasoning = False
+            return reasoning, self._content_text(rest)
+        keep = len(self.CLOSE) - 1
+        if len(self.buf) <= keep:
+            return "", ""
+        cut = len(self.buf) - keep
+        reasoning = self.buf[:cut]
+        self.buf = self.buf[cut:]
+        return reasoning, ""
+
+    def finish(self) -> tuple[str, str]:
+        if self.in_reasoning:
+            reasoning = self.buf
+            self.buf = ""
+            self.in_reasoning = False
+            return reasoning, ""
+        return "", ""
+
+    def _content_text(self, text: str) -> str:
+        if not self.content_started:
+            text = text.lstrip("\r\n")
+            if not text:
+                return ""
+            self.content_started = True
+        return text
+
+
 def _finish_reason(engine_reason: str, stop_hit: bool) -> str:
     if stop_hit:
         return "stop"
@@ -410,8 +464,10 @@ def generate_nonstream(state: ServerState, prep: PreparedChat) -> dict[str, Any]
     # Keep special tokens so <tool_call>/</tool_call> reach the parser; EOS
     # tokens are filtered before text generation and the parser strips markup.
     detok = state.tokenizer.incremental_detokenizer(skip_special_tokens=False)
+    splitter = ReasoningSplitter()
     stopbuf = StopBuffer(prep.stops)
     pieces: list[str] = []
+    reasoning_parts: list[str] = []
     completion_ids: list[int] = []
     stop_hit = [False]
     eos_set = set(state.eos_ids)
@@ -430,7 +486,10 @@ def generate_nonstream(state: ServerState, prep: PreparedChat) -> dict[str, Any]
         text = detok.feed(tok)
         if monitor is not None:
             monitor.add_token(prep, tok, text)
-        out, matched = stopbuf.feed(text, final=False)
+        reasoning, content_text = splitter.feed(text)
+        if reasoning:
+            reasoning_parts.append(reasoning)
+        out, matched = stopbuf.feed(content_text, final=False)
         if out:
             pieces.append(out)
         if matched:
@@ -461,13 +520,20 @@ def generate_nonstream(state: ServerState, prep: PreparedChat) -> dict[str, Any]
         raise
 
     final_text = detok.finish()
-    out, matched = stopbuf.feed(final_text, final=True)
+    final_reasoning, final_content = splitter.feed(final_text)
+    if final_reasoning:
+        reasoning_parts.append(final_reasoning)
+    tail_reasoning, tail_content = splitter.finish()
+    if tail_reasoning:
+        reasoning_parts.append(tail_reasoning)
+    out, matched = stopbuf.feed(final_content + tail_content, final=True)
     if out:
         pieces.append(out)
     if matched:
         stop_hit[0] = True
 
     raw_content = "".join(pieces)
+    raw_reasoning = "".join(reasoning_parts)
     content: Any = raw_content
     tool_calls: list[dict[str, Any]] = []
     finish = _finish_reason(str(result.get("finish_reason", "")), stop_hit[0])
@@ -488,6 +554,8 @@ def generate_nonstream(state: ServerState, prep: PreparedChat) -> dict[str, Any]
         monitor.request_end(prep, mon_text, finish, prompt_tokens, completion_tokens)
 
     message: dict[str, Any] = {"role": "assistant", "content": content}
+    if raw_reasoning:
+        message["reasoning_content"] = raw_reasoning
     if tool_calls:
         message["tool_calls"] = tool_calls
     return {
@@ -513,11 +581,13 @@ def generate_stream(
     is_disconnected: Callable[[], bool] | None = None,
 ) -> None:
     detok = state.tokenizer.incremental_detokenizer(skip_special_tokens=False)
+    splitter = ReasoningSplitter()
     stopbuf = StopBuffer(prep.stops)
     completion_ids: list[int] = []
     stop_hit = [False]
     eos_set = set(state.eos_ids)
     answer_parts: list[str] = []
+    reasoning_parts: list[str] = []
     monitor = state.monitor
     if monitor is not None:
         monitor.request_begin(prep)
@@ -592,6 +662,12 @@ def generate_stream(
             answer_parts.append(text)
             emit_chunk({"content": text})
 
+    def feed_reasoning(text: str) -> None:
+        if not text:
+            return
+        reasoning_parts.append(text)
+        emit_chunk({"reasoning_content": text})
+
     def on_token(tok: int) -> bool:
         if is_disconnected is not None and is_disconnected():
             try:
@@ -605,7 +681,9 @@ def generate_stream(
         text = detok.feed(tok)
         if monitor is not None:
             monitor.add_token(prep, tok, text)
-        out, matched = stopbuf.feed(text, final=False)
+        reasoning, content_text = splitter.feed(text)
+        feed_reasoning(reasoning)
+        out, matched = stopbuf.feed(content_text, final=False)
         if out:
             feed_out(out)
         if matched:
@@ -632,7 +710,11 @@ def generate_stream(
         raise
 
     final_text = detok.finish()
-    out, matched = stopbuf.feed(final_text, final=True)
+    final_reasoning, final_content = splitter.feed(final_text)
+    feed_reasoning(final_reasoning)
+    tail_reasoning, tail_content = splitter.finish()
+    feed_reasoning(tail_reasoning)
+    out, matched = stopbuf.feed(final_content + tail_content, final=True)
     if out:
         feed_out(out)
     if matched:
@@ -666,6 +748,7 @@ __all__ = [
     "ServerState",
     "PreparedChat",
     "StopBuffer",
+    "ReasoningSplitter",
     "model_object",
     "load_eos_ids",
     "prepare_chat",

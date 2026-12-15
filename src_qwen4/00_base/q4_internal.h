@@ -12,6 +12,7 @@ void q4_gdn_recur(q4_state *s, int l);
 void q4_gdn_recur_batch(q4_state *s, int l, int n_tok);
 void q4_sa_forward(q4_state *s, int l);
 void q4_sa_attend(q4_state *s, int l, int pos);
+int q4_sa_prefill_batch(q4_state *s, int l, int pos0, int n_tok);
 void q4_moe_forward(q4_state *s, int l);
 void q4_ple_apply(q4_state *s, int l);
 void q4_ple_emb_token(q4_state *s, int l, int pos, int prev_eos, float *dst);

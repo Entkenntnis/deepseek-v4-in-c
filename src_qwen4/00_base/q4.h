@@ -20,7 +20,10 @@ enum {
     Q4_Q5_K   = 13,
     Q4_Q6_K   = 14,
     Q4_IQ4_NL = 20,
-    Q4_BF16   = 30
+    Q4_BF16   = 30,
+    /* Runtime-converted 4-bit dense format: per 32 values, f32 scale and
+     * sixteen code bytes (low nibble = value i, high nibble = value i+16). */
+    Q4_D32    = 101
 };
 
 /* A row-major matrix view: rows of `cols` values at m->p. */
@@ -96,6 +99,8 @@ typedef struct {
     uint64_t ple_mult[8];
     uint64_t ple_off[64];
     uint64_t ple_size[64];
+    uint8_t **owned;
+    int n_owned, cap_owned;
 } q4_model;
 
 /* state */
@@ -149,6 +154,10 @@ typedef struct {
     int *b_ass_tok, *b_counts;
     float *b_ass_w;
     float *b_exp_x, *b_exp_g, *b_exp_u, *b_exp_d;
+
+    /* Decode MoE scratch: one gate/up/output slot per selected expert. */
+    float *d_moe_g, *d_moe_u, *d_moe_out;
+    int d_moe_k;
 } q4_state;
 
 /* 00_base / 10_compute */
@@ -157,9 +166,33 @@ float q4_bf16_to_f32(uint16_t h);
 uint64_t q4_row_bytes(int type, int cols);
 uint64_t q4_block_size(int type);
 void q4_dequant_row(float *dst, int type, const uint8_t *src, int cols);
+float q4_dot_qrow(const float *x, int type, const uint8_t *src, int cols);
+/* Packed int8 activation for the integer (AVX-VNNI) row kernels. The
+ * activation is quantised once per matvec and reused for every row. */
+typedef struct {
+    const int8_t *q;
+    const float *sc;       /* one scale per 32 values */
+    const float *fsum;     /* sum of the original f32 values per 32 */
+    const int32_t *sum16;  /* sum of int8 values per 16 */
+    int cols, nb32, nb16;
+} q4_act;
+#define Q4_ACT_MAXCOLS 8192
+#define Q4_ACT_SCRATCH_MAX (Q4_ACT_MAXCOLS + (Q4_ACT_MAXCOLS / 32) * 12 + \
+                            (Q4_ACT_MAXCOLS / 16) * 4 + 64)
+int q4_act_supported(int type, int cols);
+size_t q4_act_scratch_bytes(int cols);
+void q4_act_pack(q4_act *a, const float *x, int cols, void *scratch);
+float q4_dot_qrow_act(const q4_act *a, int type, const uint8_t *src, int cols);
+float q4_row_dot_act(const q4_act *a, const q4_mat *m, int row);
 float q4_row_dot(const float *x, const q4_mat *m, int row);
 void q4_matvec(float *out, const q4_mat *m, const float *x);
 void q4_matvec_ex(float *out, const q4_mat *m, const float *x, int row0, int row1);
+typedef struct {
+    float *out;
+    const q4_mat *m;
+    const float *x;
+} q4_matvec_job;
+void q4_matvec_bundle(const q4_matvec_job *jobs, int n_jobs);
 /* Batched matmul: x is [n_tok][x_stride] and out is [n_tok][nrows]. */
 void q4_matmul_batch_ex(float *out, const q4_mat *m, const float *x, int n_tok,
                         int row0, int nrows, int x_stride);
@@ -208,9 +241,15 @@ int q4_prefix_cache_store_disk(q4_prefix_cache *pc, const q4_state *s,
 
 /* 70_decode / 80_prefill */
 int q4_forward(q4_state *s, int token, int want_logits);
+/* Optional progress callback for q4_prefill_chunk, invoked after every layer
+ * with the number of completed layers and the fractional token progress
+ * within the chunk. */
+typedef void (*q4_prefill_progress_fn)(void *user, int layer, int layers,
+                                      int done_tokens, int total_tokens);
 /* Process one chunk of up to s->prefill_batch prompt tokens layer-major.
  * want_logits computes the head/lm_head for the last token of the chunk. */
-int q4_prefill_chunk(q4_state *s, const int *tokens, int n_tok, int want_logits);
+int q4_prefill_chunk(q4_state *s, const int *tokens, int n_tok, int want_logits,
+                     q4_prefill_progress_fn progress, void *progress_user);
 float *q4_logits(q4_state *s);
 
 /* sampling */

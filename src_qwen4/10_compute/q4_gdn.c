@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* q4_gdn.c - Gated DeltaNet recurrence (30 of the 40 layers). */
 #include "q4_internal.h"
+#include "q4_profile.h"
 
 #include <math.h>
 #include <string.h>
@@ -48,8 +49,12 @@ void q4_gdn_recur(q4_state *s, int l)
         }
     }
 
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (h = 0; h < nv; h++) {
         int qh = h % nqk;
+        int ii;
         const float *q = s->gqk + (size_t)qh * (size_t)dk;
         const float *k = s->gqk + (size_t)(nqk * dk) + (size_t)qh * (size_t)dk;
         const float *v = s->gv + (size_t)h * (size_t)dk;
@@ -62,12 +67,12 @@ void q4_gdn_recur(q4_state *s, int l)
         decay = q4_expf(L->alog[h] * q4_softplus(a_in));
         beta = q4_sigmoid(s->gb[h]);
 
-        for (i = 0; i < dk * dk; i++) S[i] *= decay;
-        for (i = 0; i < dk; i++) {
-            float kv = q4_dotf(S + (size_t)i * (size_t)dk, k, dk);
-            float delta = (v[i] - kv) * beta;
-            q4_vec_axpy(S + (size_t)i * (size_t)dk, delta, k, dk);
-            out[i] = q4_dotf(S + (size_t)i * (size_t)dk, q, dk);
+        for (ii = 0; ii < dk * dk; ii++) S[ii] *= decay;
+        for (ii = 0; ii < dk; ii++) {
+            float kv = q4_dotf(S + (size_t)ii * (size_t)dk, k, dk);
+            float delta = (v[ii] - kv) * beta;
+            q4_vec_axpy(S + (size_t)ii * (size_t)dk, delta, k, dk);
+            out[ii] = q4_dotf(S + (size_t)ii * (size_t)dk, q, dk);
         }
     }
 
@@ -88,13 +93,16 @@ void q4_gdn_recur(q4_state *s, int l)
 void q4_gdn_forward(q4_state *s, int l)
 {
     const q4_layer *L = &s->m->layers[l];
-    q4_matvec(s->gqk, &L->qk, s->xn);
-    q4_matvec(s->gv, &L->v, s->xn);
-    q4_matvec(s->ga, &L->a, s->xn);
-    q4_matvec(s->gb, &L->b, s->xn);
-    q4_matvec(s->gz, &L->z, s->xn);
-    q4_gdn_recur(s, l);
-    q4_matvec(s->proj, &L->out, s->gout);
+    q4_matvec_job jobs[5] = {
+        { s->gqk, &L->qk, s->xn },
+        { s->gv, &L->v, s->xn },
+        { s->ga, &L->a, s->xn },
+        { s->gb, &L->b, s->xn },
+        { s->gz, &L->z, s->xn },
+    };
+    { Q4P_T0(); q4_matvec_bundle(jobs, 5); Q4P_ADD(Q4P_GDN_BUNDLE); }
+    { Q4P_T0(); q4_gdn_recur(s, l); Q4P_ADD(Q4P_GDN_RECUR); }
+    { Q4P_T0(); q4_matvec(s->proj, &L->out, s->gout); Q4P_ADD(Q4P_GDN_OUT); }
 }
 
 /* Batched prefill recurrence: the convolution/normalisation pass is causal

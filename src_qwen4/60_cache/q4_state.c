@@ -110,6 +110,16 @@ q4_state *q4_state_new(const q4_model *m, int ctx, int threads, int prefill_batc
                 !s->sa[l].idxpool || !s->sa[l].idxpool_ok) goto oom;
         }
     }
+    {
+        int kcap = c->expert_used > 32 ? 32 : c->expert_used;
+        if (kcap < 1) kcap = 1;
+        if (c->moe_ff > 0 && c->n_embd > 0) {
+            s->d_moe_k = kcap;
+            s->d_moe_g = (float *)xzalloc((size_t)kcap * (size_t)c->moe_ff, 4);
+            s->d_moe_u = (float *)xzalloc((size_t)kcap * (size_t)c->moe_ff, 4);
+            s->d_moe_out = (float *)xzalloc((size_t)kcap * (size_t)c->n_embd, 4);
+        }
+    }
     if (B > 0) {
         ple_dim = c->ple_nheads * c->ple_head_dim;
         ff = c->moe_ff;
@@ -169,6 +179,8 @@ q4_state *q4_state_new(const q4_model *m, int ctx, int threads, int prefill_batc
         !s->b_router || !s->b_sh_gate || !s->b_sh_up || !s->b_top_e ||
         !s->b_top_w || !s->b_ass_tok || !s->b_ass_w || !s->b_counts ||
         !s->b_exp_x || !s->b_exp_g || !s->b_exp_u || !s->b_exp_d)) goto oom;
+    if (s->d_moe_k > 0 &&
+        (!s->d_moe_g || !s->d_moe_u || !s->d_moe_out)) goto oom;
     if (c->ple_layer >= 0 &&
         (!s->ple_emb || !s->ple_k || !s->ple_n || !s->ple_q || !s->ple_v ||
          !s->ple_g || !s->ple_hist)) goto oom;
@@ -210,6 +222,7 @@ void q4_state_free(q4_state *s)
     free(s->b_top_e); free(s->b_top_w); free(s->b_ass_tok); free(s->b_ass_w);
     free(s->b_counts); free(s->b_exp_x); free(s->b_exp_g); free(s->b_exp_u);
     free(s->b_exp_d);
+    free(s->d_moe_g); free(s->d_moe_u); free(s->d_moe_out);
     free(s);
 }
 

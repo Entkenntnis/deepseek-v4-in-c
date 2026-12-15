@@ -21,9 +21,14 @@ Python -> Engine commands:
     quit
 
 Additional progress events:
-    prefill done=<i> total=<n> elapsed=<s>
+    prefill done=<i> total=<n> elapsed=<s> [layer=<l> layers=<n>]
     prefill_done elapsed=<s>
     done ... elapsed=<s>
+
+``prefill`` progress ``done`` includes tokens restored from an earlier prefix
+cache; the prefill ``elapsed`` timer starts after cache restoration.  Engine
+emits layer progress within a batched prefill chunk so the TUI updates before
+the chunk finishes.
 """
 
 from __future__ import annotations

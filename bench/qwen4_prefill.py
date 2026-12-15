@@ -197,10 +197,10 @@ def main() -> int:
     ap.add_argument("--ctx", type=int, default=4096)
     ap.add_argument("--threads", type=int, default=0,
                     help="OpenMP threads (0 = library default)")
-    ap.add_argument("--lengths", type=parse_int_list, default=[16, 64, 128],
-                    help="comma-separated prompt token lengths")
-    ap.add_argument("--batches", type=parse_int_list, default=[1, 16, 64],
-                    help="comma-separated prefill batch sizes")
+    ap.add_argument("--lengths", type=parse_int_list, default=[1024],
+                    help="comma-separated prompt token lengths (default: 1024)")
+    ap.add_argument("--batches", type=parse_int_list, default=[1024],
+                    help="comma-separated prefill batch sizes (default: 1024)")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--decode", type=int, default=0,

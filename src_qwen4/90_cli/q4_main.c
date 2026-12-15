@@ -74,6 +74,39 @@ static int is_eos(int tok, const int *eos, int neos)
     return 0;
 }
 
+typedef struct {
+    double start;
+    double last_emit;
+    int base;
+    int total;
+} prefill_progress_ctx;
+
+static void print_prefill_progress(double elapsed, int done, int total,
+                                   int layer, int layers)
+{
+    if (layers > 0)
+        printf("prefill done=%d total=%d elapsed=%.4f layer=%d layers=%d\n",
+               done, total, elapsed, layer, layers);
+    else
+        printf("prefill done=%d total=%d elapsed=%.4f\n", done, total, elapsed);
+    fflush(stdout);
+}
+
+static void on_prefill_layer(void *ud, int layer, int layers,
+                             int done_tokens, int total_tokens)
+{
+    prefill_progress_ctx *p = (prefill_progress_ctx *)ud;
+    double elapsed;
+    int done;
+    (void)total_tokens;
+    done = p->base + done_tokens;
+    if (done >= p->total) return;
+    elapsed = now_sec() - p->start;
+    if (elapsed - p->last_emit < 0.05) return;
+    print_prefill_progress(elapsed, done, p->total, layer, layers);
+    p->last_emit = elapsed;
+}
+
 static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
 {
     const q4_model *m = s->m;
@@ -85,7 +118,7 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
     int rc = 0, generated = 0, cached = 0, saved_system = 0;
     const char *cache_src = "none";
     const char *reason = "length";
-    double t0;
+    double t0, t_prefill, prefill_elapsed;
 
     for (tok = strtok_r(args, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
         char *eq = strchr(tok, '=');
@@ -130,6 +163,11 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
         saved_system = 1;
     }
 
+    /* Prefill throughput excludes cache restore and snapshot saves; total
+     * request time (done elapsed/TTFT) still includes them. */
+    t_prefill = now_sec();
+    prefill_progress_ctx progress = { t_prefill, 0.0, cached, nt };
+
     if (s->prefill_batch <= 1 || s->batch_cap <= 0) {
         for (int i = cached; i < nt; i++) {
             int r = q4_forward(s, tokens[i], i == nt - 1);
@@ -139,11 +177,13 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
                 return;
             }
             if (pc && !saved_system && system_len > 0 && i + 1 == system_len) {
+                double ts = now_sec();
                 q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+                t_prefill += now_sec() - ts;
                 saved_system = 1;
             }
             printf("prefill done=%d total=%d elapsed=%.4f\n",
-                   i + 1, nt, now_sec() - t0);
+                   i + 1, nt, now_sec() - t_prefill);
             fflush(stdout);
         }
     } else {
@@ -157,7 +197,10 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
             n = stop - i;
             if (n > chunk) n = chunk;
             want = (i + n == nt);
-            r = q4_prefill_chunk(s, tokens + i, n, want);
+            progress.base = i;
+            progress.start = t_prefill;
+            r = q4_prefill_chunk(s, tokens + i, n, want,
+                                 on_prefill_layer, &progress);
             if (r != 0) {
                 emit_error("prompt prefill failed at token %d (pos=%d ctx=%d, rc=%d)", i, s->pos, s->ctx, r);
                 free(tokens); free(eos);
@@ -165,17 +208,18 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
             }
             i += n;
             if (pc && !saved_system && system_len > 0 && i == system_len) {
+                double ts = now_sec();
                 q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+                t_prefill += now_sec() - ts;
                 saved_system = 1;
             }
-            printf("prefill done=%d total=%d elapsed=%.4f\n",
-                   i, nt, now_sec() - t0);
-            fflush(stdout);
+            print_prefill_progress(now_sec() - t_prefill, i, nt, 0, 0);
         }
     }
 
+    prefill_elapsed = now_sec() - t_prefill;
     if (pc) q4_prefix_cache_store_ram(pc, s, tokens, nt);
-    printf("prefill_done elapsed=%.4f\n", now_sec() - t0);
+    printf("prefill_done elapsed=%.4f\n", prefill_elapsed);
     fflush(stdout);
 
     {

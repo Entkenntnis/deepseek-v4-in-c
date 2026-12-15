@@ -45,7 +45,7 @@ PORT     ?= 8080
 CTX      ?= 65536
 TUI      ?= 1
 
-.PHONY: test serve server dummy-server qwen4 tui demo e2e prefill bench-qwen4 kv clean
+.PHONY: test serve server dummy-server qwen4 tui demo e2e prefill bench-qwen4 bench-qwen4-decode bench-qwen4-64 kv clean
 .SECONDARY: $(TEST_OBJ) $(REF_OBJ)
 
 test: $(TEST_BIN)
@@ -83,8 +83,20 @@ prefill: $(BIN)/dsv4-serve
 
 bench-qwen4: qwen4
 	python3 bench/qwen4_prefill.py --model $(MODEL) --engine $(BIN)/qwen4 \
-		--lengths $(or $(LENGTHS),16,64,128) --batches $(or $(BATCHES),1,16,64) \
+		--lengths $(or $(LENGTHS),1024) --batches $(or $(BATCHES),1024) \
 		--repeats $(or $(REPEATS),2) --warmup $(or $(WARMUP),1)
+
+bench-qwen4-decode: qwen4
+	python3 bench/qwen4_decode.py --model $(MODEL) --engine $(BIN)/qwen4 \
+		--prompt-lengths $(if $(DECODE_LENGTHS),$(DECODE_LENGTHS),64) \
+		--decode-tokens $(or $(DECODE_TOKENS),64) \
+		--repeats $(or $(REPEATS),3) --warmup $(or $(WARMUP),1)
+
+# Fixed regression/headline benchmark: prefill 64, decode 64.
+bench-qwen4-64: qwen4
+	python3 bench/qwen4_decode.py --model $(MODEL) --engine $(BIN)/qwen4 \
+		--prompt-lengths 64 --decode-tokens 64 \
+		--repeats $(or $(REPEATS),3) --warmup $(or $(WARMUP),1)
 
 # Precompute the KV state for the /tools preamble. Always rebuild: the
 # preamble or model may have changed, and a stale file is cheap to replace.
