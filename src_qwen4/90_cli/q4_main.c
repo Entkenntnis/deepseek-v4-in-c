@@ -1,0 +1,280 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* q4_main.c - CLI, line protocol and generation loop. */
+#include "q4.h"
+#include "q4_internal.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+static volatile sig_atomic_t g_cancel = 0;
+static void on_cancel(int sig) { (void)sig; g_cancel = 1; }
+
+static double now_sec(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static void emit_error(const char *fmt, ...)
+{
+    char msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    fputs("error msg=hex:", stdout);
+    for (const unsigned char *p = (const unsigned char *)msg; *p; p++)
+        printf("%02x", *p);
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
+static int parse_ints(const char *s, int **out, int *n_out)
+{
+    int n = 0, cap = 16;
+    int *a;
+    if (!s) return -1;
+    a = (int *)malloc((size_t)cap * sizeof(int));
+    if (!a) return -1;
+    if (!strcmp(s, "-1")) { *out = a; *n_out = 0; return 0; }
+    {
+        const char *p = s;
+        while (*p) {
+            char *end = NULL;
+            long v = strtol(p, &end, 10);
+            if (end == p || v < 0 || v > 0x7fffffffL) { free(a); return -1; }
+            if (n == cap) {
+                cap *= 2;
+                a = (int *)realloc(a, (size_t)cap * sizeof(int));
+                if (!a) return -1;
+            }
+            a[n++] = (int)v;
+            p = end;
+            if (*p == ',') p++;
+            else if (*p) { free(a); return -1; }
+        }
+    }
+    *out = a; *n_out = n;
+    return 0;
+}
+
+static int is_eos(int tok, const int *eos, int neos)
+{
+    for (int i = 0; i < neos; i++) if (tok == eos[i]) return 1;
+    return 0;
+}
+
+static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
+{
+    const q4_model *m = s->m;
+    int *tokens = NULL, nt = 0, *eos = NULL, neos = 0;
+    int gen = 128, top_k = 20, system_len = 0;
+    float temp = 0.7f, top_p = 0.95f;
+    uint64_t seed = 42;
+    char *save = NULL, *tok;
+    int rc = 0, generated = 0, cached = 0, saved_system = 0;
+    const char *cache_src = "none";
+    const char *reason = "length";
+    double t0;
+
+    for (tok = strtok_r(args, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
+        char *eq = strchr(tok, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char *k = tok, *v = eq + 1;
+        if (!strcmp(k, "tokens")) { if (parse_ints(v, &tokens, &nt) != 0) rc = -1; }
+        else if (!strcmp(k, "gen")) gen = atoi(v);
+        else if (!strcmp(k, "eos")) { if (parse_ints(v, &eos, &neos) != 0) rc = -1; }
+        else if (!strcmp(k, "temp")) temp = (float)atof(v);
+        else if (!strcmp(k, "top_p")) top_p = (float)atof(v);
+        else if (!strcmp(k, "top_k")) top_k = atoi(v);
+        else if (!strcmp(k, "seed")) seed = strtoull(v, NULL, 10);
+        else if (!strcmp(k, "system_len")) system_len = atoi(v);
+    }
+    if (rc != 0 || !tokens || nt <= 0) {
+        emit_error("generate needs a non-empty tokens= list");
+        free(tokens); free(eos);
+        return;
+    }
+    if (gen < 0) gen = 0;
+    if (gen > 100000) gen = 100000;
+    if (s->ctx < nt + gen) gen = s->ctx - nt;
+    if (gen < 0) gen = 0;
+    if (system_len < 0 || system_len > nt) system_len = 0;
+
+    t0 = now_sec();
+    if (pc) q4_prefix_cache_apply(pc, s, tokens, nt, &cached, &cache_src);
+    else q4_state_reset(s);
+    if (cached < 0 || cached >= nt) {
+        cached = 0;
+        cache_src = "none";
+        q4_state_reset(s);
+    }
+    g_cancel = 0;
+    printf("start prompt_tokens=%d gen=%d cached_tokens=%d cache_source=%s\n",
+           nt, gen, cached, cache_src);
+    fflush(stdout);
+
+    if (pc && system_len > 0 && system_len == cached && cached > 0) {
+        q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+        saved_system = 1;
+    }
+
+    if (s->prefill_batch <= 1 || s->batch_cap <= 0) {
+        for (int i = cached; i < nt; i++) {
+            int r = q4_forward(s, tokens[i], i == nt - 1);
+            if (r != 0) {
+                emit_error("prompt forward failed at token %d (pos=%d ctx=%d, rc=%d)", i, s->pos, s->ctx, r);
+                free(tokens); free(eos);
+                return;
+            }
+            if (pc && !saved_system && system_len > 0 && i + 1 == system_len) {
+                q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+                saved_system = 1;
+            }
+            printf("prefill done=%d total=%d elapsed=%.4f\n",
+                   i + 1, nt, now_sec() - t0);
+            fflush(stdout);
+        }
+    } else {
+        int chunk = s->prefill_batch;
+        int i = cached;
+        while (i < nt) {
+            int stop = nt;
+            int n, want, r;
+            if (pc && !saved_system && system_len > i && system_len < stop)
+                stop = system_len;
+            n = stop - i;
+            if (n > chunk) n = chunk;
+            want = (i + n == nt);
+            r = q4_prefill_chunk(s, tokens + i, n, want);
+            if (r != 0) {
+                emit_error("prompt prefill failed at token %d (pos=%d ctx=%d, rc=%d)", i, s->pos, s->ctx, r);
+                free(tokens); free(eos);
+                return;
+            }
+            i += n;
+            if (pc && !saved_system && system_len > 0 && i == system_len) {
+                q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+                saved_system = 1;
+            }
+            printf("prefill done=%d total=%d elapsed=%.4f\n",
+                   i, nt, now_sec() - t0);
+            fflush(stdout);
+        }
+    }
+
+    if (pc) q4_prefix_cache_store_ram(pc, s, tokens, nt);
+    printf("prefill_done elapsed=%.4f\n", now_sec() - t0);
+    fflush(stdout);
+
+    {
+        uint64_t rng = seed ? seed : 0x9e3779b97f4a7c15ULL;
+        while (generated < gen) {
+            int next;
+            if (g_cancel) { reason = "cancel"; break; }
+            next = q4_sample_token(s->logits, m->cfg.vocab, temp, top_p, top_k, &rng);
+            if (is_eos(next, eos, neos)) { reason = "eos"; break; }
+            printf("token id=%d index=%d\n", next, generated);
+            fflush(stdout);
+            generated++;
+            if (generated >= gen) { reason = "length"; break; }
+            if (s->pos >= s->ctx) { reason = "length"; break; }
+            if (q4_forward(s, next, 1) != 0) { reason = "length"; break; }
+        }
+    }
+    printf("done prompt_tokens=%d generated=%d reason=%s elapsed=%.4f\n",
+           nt, generated, reason, now_sec() - t0);
+    fflush(stdout);
+    free(tokens); free(eos);
+}
+
+int main(int argc, char **argv)
+{
+    const char *model_path = NULL;
+    const char *prefix_dir = NULL;
+    int ctx = 65536, threads = 0, prefill_batch = 1024, prefix_slots = 3;
+    char err[512];
+    q4_model model;
+    q4_state *state;
+    q4_prefix_cache *prefix_cache = NULL;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t nread;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--model") && i + 1 < argc) model_path = argv[++i];
+        else if (!strcmp(argv[i], "--ctx") && i + 1 < argc) ctx = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--prefill-batch") && i + 1 < argc) prefill_batch = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--prefix-cache-dir") && i + 1 < argc) prefix_dir = argv[++i];
+        else if (!strcmp(argv[i], "--prefix-cache-slots") && i + 1 < argc) prefix_slots = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--help")) {
+            printf("usage: %s --model <dir-or-gguf> [--ctx N] [--threads N] [--prefill-batch N]"
+                   " [--prefix-cache-dir DIR] [--prefix-cache-slots N]\n", argv[0]);
+            return 0;
+        }
+    }
+    if (!model_path) { fprintf(stderr, "qwen4: --model is required\n"); return 2; }
+    if (ctx <= 0) ctx = 65536;
+    if (prefill_batch < 1) prefill_batch = 1;
+#ifdef _OPENMP
+    if (threads > 0) omp_set_num_threads(threads);
+#else
+    (void)threads;
+#endif
+    signal(SIGUSR1, on_cancel);
+
+    if (q4_model_load(model_path, &model, err, sizeof(err)) != 0) {
+        fprintf(stderr, "qwen4: load failed: %s\n", err);
+        emit_error("model load failed: %s", err);
+        return 1;
+    }
+    state = q4_state_new(&model, ctx, threads, prefill_batch, err, sizeof(err));
+    if (!state) {
+        fprintf(stderr, "qwen4: state failed: %s\n", err);
+        emit_error("state allocation failed: %s", err);
+        q4_model_free(&model);
+        return 1;
+    }
+    if (prefix_dir && *prefix_dir) {
+        prefix_cache = q4_prefix_cache_new(state, prefix_dir, prefix_slots);
+        if (!prefix_cache)
+            fprintf(stderr, "qwen4: prefix cache unavailable, continuing without it\n");
+    }
+    printf("ready ctx=%d layers=%d\n", ctx, model.cfg.n_layer);
+    fflush(stdout);
+
+    while ((nread = getline(&line, &cap, stdin)) >= 0) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        p[strcspn(p, "\r\n")] = 0;
+        if (!*p) continue;
+        if (!strncmp(p, "generate", 8) && (p[8] == ' ' || p[8] == 0)) {
+            run_generate(state, prefix_cache, p + 8);
+        } else if (!strcmp(p, "reset")) {
+            q4_state_reset(state);
+        } else if (!strcmp(p, "ping")) {
+            printf("pong\n"); fflush(stdout);
+        } else if (!strcmp(p, "quit")) {
+            break;
+        } else {
+            emit_error("unknown command");
+        }
+    }
+    free(line);
+    q4_prefix_cache_free(prefix_cache);
+    q4_state_free(state);
+    q4_model_free(&model);
+    return 0;
+}

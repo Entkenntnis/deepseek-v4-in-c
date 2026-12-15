@@ -33,7 +33,19 @@ VK_SPV   := build/gemm_fp8.spv build/gemm_bf16.spv build/gemm_fp4.spv \
             build/swiglu.spv
 VK_SPV_H := $(patsubst build/%.spv,build/%_spv.h,$(VK_SPV))
 
-.PHONY: test serve server tui demo e2e prefill kv clean
+# Qwen4 direct-GGUF engine (src_qwen4) + Python OpenAI server (server/).
+Q4_INCS  := -Isrc_qwen4/00_base -Isrc_qwen4/10_compute -Isrc_qwen4/20_runtime \
+            -Isrc_qwen4/40_io -Isrc_qwen4/50_loader -Isrc_qwen4/60_cache \
+            -Isrc_qwen4/70_decode -Isrc_qwen4/80_prefill -Isrc_qwen4/90_cli
+Q4_SRC   := $(wildcard src_qwen4/*/*.c)
+Q4_OBJ   := $(patsubst src_qwen4/%.c,build/q4obj/%.o,$(Q4_SRC))
+MODEL    ?= $(HOME)/colibri-models/qwen4-35b
+HOST     ?= 127.0.0.1
+PORT     ?= 8080
+CTX      ?= 65536
+TUI      ?= 1
+
+.PHONY: test serve server dummy-server qwen4 tui demo e2e prefill bench-qwen4 kv clean
 .SECONDARY: $(TEST_OBJ) $(REF_OBJ)
 
 test: $(TEST_BIN)
@@ -41,7 +53,20 @@ test: $(TEST_BIN)
 
 serve: $(BIN)/dsv4-serve
 
-server:
+qwen4: $(BIN)/qwen4
+
+$(BIN)/qwen4: $(Q4_OBJ)
+	@mkdir -p $(BIN)
+	$(CC) $^ -o $@ $(LDFLAGS)
+
+$(Q4_OBJ): build/q4obj/%.o: src_qwen4/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) $(Q4_INCS) -c $< -o $@
+
+server: qwen4
+	python3 server/qwen4_server.py --model $(MODEL) --host $(HOST) --port $(PORT) --ctx $(CTX) --engine $(BIN)/qwen4 $(if $(filter 0,$(TUI)),--no-tui,)
+
+dummy-server:
 	python3 server/dummy_server.py
 
 tui: serve
@@ -55,6 +80,11 @@ e2e: $(BIN)/dsv4-serve
 
 prefill: $(BIN)/dsv4-serve
 	python3 bench/prefill.py
+
+bench-qwen4: qwen4
+	python3 bench/qwen4_prefill.py --model $(MODEL) --engine $(BIN)/qwen4 \
+		--lengths $(or $(LENGTHS),16,64,128) --batches $(or $(BATCHES),1,16,64) \
+		--repeats $(or $(REPEATS),2) --warmup $(or $(WARMUP),1)
 
 # Precompute the KV state for the /tools preamble. Always rebuild: the
 # preamble or model may have changed, and a stale file is cheap to replace.
@@ -91,4 +121,4 @@ clean:
 	rm -rf $(BIN) build
 
 -include $(ENGINE_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(REF_OBJ:.o=.d) \
-         $(SERVE_OBJ:.o=.d)
+         $(SERVE_OBJ:.o=.d) $(Q4_OBJ:.o=.d)

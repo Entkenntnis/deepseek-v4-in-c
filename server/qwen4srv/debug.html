@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen4 Debug</title>
+<style>
+  :root { color-scheme: light dark; --bg:#14161a; --panel:#1e2228; --line:#343a44;
+          --fg:#e6e9ef; --muted:#9aa4b2; --accent:#5b9cff; --ok:#4cc38a; --err:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px;
+           border-bottom:1px solid var(--line); background:var(--panel); flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0 8px 0 0; font-weight:600; }
+  .pill { padding:2px 8px; border:1px solid var(--line); border-radius:999px; color:var(--muted); }
+  .pill.ok { color:var(--ok); border-color:var(--ok); }
+  .pill.err { color:var(--err); border-color:var(--err); }
+  main { display:grid; grid-template-columns: minmax(340px, 1fr) minmax(360px, 1fr);
+         gap:12px; padding:12px; height:calc(100vh - 48px); }
+  section { display:flex; flex-direction:column; min-height:0; background:var(--panel);
+            border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .bar { display:flex; gap:8px; padding:8px; border-bottom:1px solid var(--line);
+         align-items:center; flex-wrap:wrap; }
+  .bar label { color:var(--muted); }
+  button, select { background:#2a303a; color:var(--fg); border:1px solid var(--line);
+                   border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { border-color:var(--err); color:var(--err); }
+  textarea { flex:1; width:100%; resize:none; border:0; outline:0; padding:10px;
+             background:#171a1f; color:var(--fg); font:inherit; line-height:1.45; }
+  .tabs { display:flex; gap:4px; }
+  .tabs button.active { border-color:var(--accent); color:var(--accent); }
+  pre { margin:0; padding:10px; overflow:auto; flex:1; white-space:pre-wrap;
+        word-break:break-word; font:inherit; }
+  #answer { padding:12px; overflow:auto; flex:1; white-space:pre-wrap; word-break:break-word; }
+  #meta { padding:8px 10px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Qwen4 Debug</h1>
+  <span id="health" class="pill">health: ?</span>
+  <span id="model" class="pill">model: ?</span>
+  <span id="status" class="pill">idle</span>
+</header>
+<main>
+  <section>
+    <div class="bar">
+      <button class="primary" id="send">Senden</button>
+      <button id="stream">Stream</button>
+      <button class="danger" id="abort" disabled>Abbrechen</button>
+      <span style="flex:1"></span>
+      <button id="healthBtn">Health</button>
+      <button id="modelsBtn">Models</button>
+    </div>
+    <div class="bar">
+      <label>Preset</label>
+      <select id="preset">
+        <option value="question">Kurze Frage</option>
+        <option value="system">System + User</option>
+        <option value="multi">Mehrere Turns</option>
+        <option value="stream">Streaming</option>
+        <option value="tool">Tool Call</option>
+        <option value="empty">Leer</option>
+      </select>
+      <button data-add="system">+ system</button>
+      <button data-add="user">+ user</button>
+      <button data-add="assistant">+ assistant</button>
+    </div>
+    <textarea id="body" spellcheck="false"></textarea>
+  </section>
+  <section>
+    <div class="bar">
+      <div class="tabs">
+        <button data-tab="answer" class="active">Antwort</button>
+        <button data-tab="raw">Raw JSON / SSE</button>
+        <button data-tab="log">Log</button>
+      </div>
+    </div>
+    <div id="answer"></div>
+    <pre id="raw" class="hidden"></pre>
+    <pre id="log" class="hidden"></pre>
+    <div id="meta">noch keine Anfrage</div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const bodyEl = $("body");
+const presets = {
+  question: {
+    model: "qwen4-35b-a3b",
+    messages: [{role: "user", content: "What is the capital of France? Answer briefly."}],
+    max_tokens: 64, temperature: 0.7, top_p: 0.95, top_k: 20, seed: 1, stream: false
+  },
+  system: {
+    model: "qwen4-35b-a3b",
+    messages: [
+      {role: "system", content: "You are a concise, helpful assistant."},
+      {role: "user", content: "Explain in one sentence why the sky is blue."}
+    ],
+    max_tokens: 80, temperature: 0.7, top_p: 0.95, top_k: 20, seed: 1, stream: false
+  },
+  multi: {
+    model: "qwen4-35b-a3b",
+    messages: [
+      {role: "user", content: "My name is Quinn."},
+      {role: "assistant", content: "Nice to meet you, Quinn."},
+      {role: "user", content: "What is my name?"}
+    ],
+    max_tokens: 32, temperature: 0, top_p: 0.95, top_k: 20, seed: 1, stream: false
+  },
+  stream: {
+    model: "qwen4-35b-a3b",
+    messages: [{role: "user", content: "Count from 1 to 10."}],
+    max_tokens: 80, temperature: 0.7, top_p: 0.95, top_k: 20, seed: 1, stream: true
+  },
+  tool: {
+    model: "qwen4-35b-a3b",
+    messages: [{role: "user", content: "What is the weather in Berlin? Use the tool."}],
+    tools: [{
+      type: "function",
+      function: {
+        name: "get_weather",
+        description: "Get the current weather for a city",
+        parameters: {
+          type: "object",
+          properties: {city: {type: "string", description: "City name"}},
+          required: ["city"]
+        }
+      }
+    }],
+    tool_choice: "auto",
+    max_tokens: 64, temperature: 0, top_p: 0.95, top_k: 20, seed: 1, stream: false
+  },
+  empty: {}
+};
+function setPreset(name) {
+  bodyEl.value = JSON.stringify(presets[name], null, 2);
+}
+setPreset("question");
+$("preset").onchange = (e) => setPreset(e.target.value);
+
+let controller = null;
+let currentTab = "answer";
+function showTab(name) {
+  currentTab = name;
+  document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  $("answer").classList.toggle("hidden", name !== "answer");
+  $("raw").classList.toggle("hidden", name !== "raw");
+  $("log").classList.toggle("hidden", name !== "log");
+}
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+function logLine(msg) {
+  const t = new Date().toLocaleTimeString();
+  $("log").textContent += `[${t}] ${msg}\n`;
+  $("log").scrollTop = $("log").scrollHeight;
+}
+function setStatus(text, cls) {
+  const el = $("status");
+  el.textContent = text;
+  el.className = "pill" + (cls ? " " + cls : "");
+}
+function setMeta(obj) { $("meta").textContent = obj; }
+function resetOutput() {
+  $("answer").textContent = "";
+  $("raw").textContent = "";
+  $("log").textContent = "";
+}
+function parseBody() {
+  try {
+    const obj = JSON.parse(bodyEl.value);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("JSON object erwartet");
+    return obj;
+  } catch (e) {
+    setStatus("JSON-Fehler", "err");
+    setMeta(String(e));
+    logLine("JSON-Fehler: " + e.message);
+    return null;
+  }
+}
+async function checkHealth() {
+  try {
+    const r = await fetch("/health");
+    const j = await r.json();
+    $("health").textContent = "health: " + (j.status || r.status);
+    $("health").className = "pill " + (r.ok ? "ok" : "err");
+    logLine(`GET /health -> ${r.status} ${JSON.stringify(j)}`);
+  } catch (e) {
+    $("health").textContent = "health: error";
+    $("health").className = "pill err";
+    logLine("health: " + e);
+  }
+}
+async function checkModels() {
+  try {
+    const r = await fetch("/v1/models");
+    const j = await r.json();
+    const id = j.data && j.data[0] ? j.data[0].id : "?";
+    $("model").textContent = "model: " + id;
+    $("model").className = "pill ok";
+    logLine(`GET /v1/models -> ${r.status} ${JSON.stringify(j)}`);
+  } catch (e) {
+    logLine("models: " + e);
+  }
+}
+$("healthBtn").onclick = checkHealth;
+$("modelsBtn").onclick = checkModels;
+
+async function run(forceStream) {
+  const body = parseBody();
+  if (!body) return;
+  if (forceStream) body.stream = true;
+  bodyEl.value = JSON.stringify(body, null, 2);
+  resetOutput();
+  const started = performance.now();
+  controller = new AbortController();
+  $("send").disabled = $("stream").disabled = true;
+  $("abort").disabled = false;
+  setStatus("läuft…");
+  showTab("answer");
+  logLine(`POST /v1/chat/completions stream=${!!body.stream}`);
+  try {
+    const resp = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    logLine(`HTTP ${resp.status} ${resp.headers.get("content-type") || ""}`);
+    if (!resp.ok) {
+      const text = await resp.text();
+      $("raw").textContent = text;
+      setStatus("HTTP " + resp.status, "err");
+      showTab("raw");
+      setMeta(`HTTP ${resp.status} in ${(performance.now() - started).toFixed(0)} ms`);
+      return;
+    }
+    if (!body.stream || !(resp.headers.get("content-type") || "").includes("text/event-stream")) {
+      const text = await resp.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (_) {}
+      $("raw").textContent = json ? JSON.stringify(json, null, 2) : text;
+      if (json && json.choices && json.choices[0]) {
+        const c = json.choices[0];
+        $("answer").textContent = (c.message && c.message.content) || "";
+        const u = json.usage || {};
+        setMeta(`HTTP ${resp.status} · ${(performance.now() - started).toFixed(0)} ms · ` +
+                `finish=${c.finish_reason} · tokens=${u.prompt_tokens ?? "?"}+${u.completion_tokens ?? "?"}`);
+      } else {
+        showTab("raw");
+        setMeta(`HTTP ${resp.status} · ${(performance.now() - started).toFixed(0)} ms`);
+      }
+      setStatus("fertig", "ok");
+      return;
+    }
+    // SSE
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", answer = "", finish = null, usage = null;
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        for (const line of block.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          $("raw").textContent += line + "\n";
+          if (payload === "[DONE]") {
+            $("raw").textContent += "\n";
+            continue;
+          }
+          try {
+            const obj = JSON.parse(payload);
+            const ch = obj.choices && obj.choices[0];
+            if (ch) {
+              if (ch.delta && typeof ch.delta.content === "string") {
+                answer += ch.delta.content;
+                $("answer").textContent = answer;
+              }
+              if (ch.finish_reason) finish = ch.finish_reason;
+            }
+            if (obj.usage) usage = obj.usage;
+          } catch (e) {
+            logLine("SSE parse error: " + e.message);
+          }
+        }
+        $("answer").scrollTop = $("answer").scrollHeight;
+        $("raw").scrollTop = $("raw").scrollHeight;
+      }
+    }
+    const ms = (performance.now() - started).toFixed(0);
+    setMeta(`HTTP ${resp.status} · ${ms} ms · finish=${finish ?? "?"}` +
+            (usage ? ` · tokens=${usage.prompt_tokens}+${usage.completion_tokens}` : ""));
+    setStatus("fertig", "ok");
+  } catch (e) {
+    if (e.name === "AbortError") {
+      setStatus("abgebrochen", "err");
+      logLine("Request abgebrochen");
+      setMeta("abgebrochen nach " + (performance.now() - started).toFixed(0) + " ms");
+    } else {
+      setStatus("Fehler", "err");
+      setMeta(String(e));
+      logLine("Fehler: " + e);
+    }
+  } finally {
+    controller = null;
+    $("send").disabled = $("stream").disabled = false;
+    $("abort").disabled = true;
+  }
+}
+$("send").onclick = () => run(false);
+$("stream").onclick = () => run(true);
+$("abort").onclick = () => { if (controller) controller.abort(); };
+
+document.querySelectorAll("[data-add]").forEach(btn => btn.onclick = () => {
+  const body = parseBody();
+  if (!body) return;
+  if (!Array.isArray(body.messages)) body.messages = [];
+  body.messages.push({role: btn.dataset.add, content: ""});
+  bodyEl.value = JSON.stringify(body, null, 2);
+});
+
+checkHealth();
+checkModels();
+</script>
+</body>
+</html>
