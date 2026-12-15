@@ -233,20 +233,21 @@ static void moe_batch(q4_state *s, int l, int n_tok)
             float *eg = s->b_exp_g + (size_t)start * (size_t)ff;
             float *eu = s->b_exp_u + (size_t)start * (size_t)ff;
             float *ed = s->b_exp_d + (size_t)start * (size_t)nembd;
+            int ci, cj;
             if (cnt <= 0) continue;
-            for (i = 0; i < cnt; i++) {
-                int tok = s->b_ass_tok[start + i];
-                memcpy(ex + (size_t)i * nembd,
+            for (ci = 0; ci < cnt; ci++) {
+                int tok = s->b_ass_tok[start + ci];
+                memcpy(ex + (size_t)ci * nembd,
                        s->b_xn + (size_t)tok * nembd, (size_t)nembd * 4);
             }
             q4_matmul_batch_ex_serial(eg, &L->e_gate, ex, cnt,
                                       e * ff, ff, nembd);
             q4_matmul_batch_ex_serial(eu, &L->e_up, ex, cnt,
                                       e * ff, ff, nembd);
-            for (i = 0; i < cnt; i++) {
-                float *g = eg + (size_t)i * ff;
-                const float *u = eu + (size_t)i * ff;
-                for (j = 0; j < ff; j++) g[j] = q4_silu(g[j]) * u[j];
+            for (ci = 0; ci < cnt; ci++) {
+                float *g = eg + (size_t)ci * ff;
+                const float *u = eu + (size_t)ci * ff;
+                for (cj = 0; cj < ff; cj++) g[cj] = q4_silu(g[cj]) * u[cj];
             }
             q4_matmul_batch_ex_serial(ed, &L->e_down, eg, cnt,
                                       e * nembd, nembd, ff);

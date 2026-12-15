@@ -152,33 +152,34 @@ void q4_gdn_recur_batch(q4_state *s, int l, int n_tok)
 #endif
     for (h = 0; h < nv; h++) {
         int qh = h % nqk;
+        int tt, ii;
         float *S = gc->S + (size_t)h * (size_t)dk * (size_t)dk;
-        for (t = 0; t < n_tok; t++) {
-            const float *q = s->b_gqk + (size_t)t * qk_dim + (size_t)qh * dk;
-            const float *k = s->b_gqk + (size_t)t * qk_dim + (size_t)nqk * dk
+        for (tt = 0; tt < n_tok; tt++) {
+            const float *q = s->b_gqk + (size_t)tt * qk_dim + (size_t)qh * dk;
+            const float *k = s->b_gqk + (size_t)tt * qk_dim + (size_t)nqk * dk
                            + (size_t)qh * dk;
-            const float *v = s->b_gv + (size_t)t * v_dim + (size_t)h * dk;
-            const float *z = s->b_gz + (size_t)t * v_dim + (size_t)h * dk;
-            float *out = s->b_gout + (size_t)t * v_dim + (size_t)h * dk;
-            float a_in = s->b_ga[(size_t)t * nv + h];
+            const float *v = s->b_gv + (size_t)tt * v_dim + (size_t)h * dk;
+            const float *z = s->b_gz + (size_t)tt * v_dim + (size_t)h * dk;
+            float *out = s->b_gout + (size_t)tt * v_dim + (size_t)h * dk;
+            float a_in = s->b_ga[(size_t)tt * nv + h];
             float decay, beta;
             if (L->dt_bias) a_in += L->dt_bias[h];
             decay = q4_expf(L->alog[h] * q4_softplus(a_in));
-            beta = q4_sigmoid(s->b_gb[(size_t)t * nv + h]);
-            for (i = 0; i < dk * dk; i++) S[i] *= decay;
-            for (i = 0; i < dk; i++) {
-                float kv_ = q4_dotf(S + (size_t)i * dk, k, dk);
-                float delta = (v[i] - kv_) * beta;
-                q4_vec_axpy(S + (size_t)i * dk, delta, k, dk);
-                out[i] = q4_dotf(S + (size_t)i * dk, q, dk);
+            beta = q4_sigmoid(s->b_gb[(size_t)tt * nv + h]);
+            for (ii = 0; ii < dk * dk; ii++) S[ii] *= decay;
+            for (ii = 0; ii < dk; ii++) {
+                float kv_ = q4_dotf(S + (size_t)ii * dk, k, dk);
+                float delta = (v[ii] - kv_) * beta;
+                q4_vec_axpy(S + (size_t)ii * dk, delta, k, dk);
+                out[ii] = q4_dotf(S + (size_t)ii * dk, q, dk);
             }
             if (L->gdn_norm) {
                 float ss = q4_dotf(out, out, dk);
                 float inv = 1.0f / q4_sqrtf(ss / (float)dk + c->rms_eps);
-                for (i = 0; i < dk; i++)
-                    out[i] = out[i] * inv * L->gdn_norm[i] * q4_sigmoid(z[i]);
+                for (ii = 0; ii < dk; ii++)
+                    out[ii] = out[ii] * inv * L->gdn_norm[ii] * q4_sigmoid(z[ii]);
             } else {
-                for (i = 0; i < dk; i++) out[i] *= q4_silu(z[i]);
+                for (ii = 0; ii < dk; ii++) out[ii] *= q4_silu(z[ii]);
             }
         }
     }
