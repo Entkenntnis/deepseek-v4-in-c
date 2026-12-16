@@ -229,6 +229,17 @@ static inline void q4_dot_f32x4(const float *a0, const float *a1,
 }
 #endif
 
+
+#if defined(__GNUC__)
+static inline void q4_prefetch_row_bytes(const uint8_t *p, uint64_t rb)
+{
+    size_t off;
+    for (off = 0; off < (size_t)rb; off += 64)
+        __builtin_prefetch(p + off, 0, 1);
+}
+
+#endif
+
 float q4_row_dot(const float *x, const q4_mat *m, int row)
 {
     const uint8_t *p = m->p + (size_t)row * (size_t)q4_row_bytes(m->type, m->cols);
@@ -275,12 +286,9 @@ void q4_matvec_ex(float *out, const q4_mat *m, const float *x, int row0, int row
 #endif
     for (r = 0; r < rows; r++) {
 #if defined(__GNUC__)
-        if (rows >= 4096 && rb > 0 && rb <= 4096 &&
+        if (rows >= 128 && rb > 0 && rb <= 4096 &&
             (size_t)(row0 + r + 2) < (size_t)row1) {
-            const uint8_t *np = m->p + (size_t)(row0 + r + 2) * (size_t)rb;
-            size_t off;
-            for (off = 0; off < (size_t)rb; off += 64)
-                __builtin_prefetch(np + off, 0, 1);
+            q4_prefetch_row_bytes(m->p + (size_t)(row0 + r + 2) * (size_t)rb, rb);
         }
 #endif
         out[r] = use_act ? q4_row_dot_act(&act, m, row0 + r)
@@ -293,28 +301,21 @@ void q4_matvec(float *out, const q4_mat *m, const float *x)
     q4_matvec_ex(out, m, x, 0, m->rows);
 }
 
+#define Q4_BUNDLE_MAX_JOBS 8
 void q4_matvec_bundle(const q4_matvec_job *jobs, int n_jobs)
 {
     int j;
-    q4_act *acts;
-    void **scratch;
-    int *use;
+    q4_act acts[Q4_BUNDLE_MAX_JOBS];
+    unsigned char scratch[Q4_BUNDLE_MAX_JOBS][Q4_ACT_SCRATCH_MAX];
+    int use[Q4_BUNDLE_MAX_JOBS];
     if (!jobs || n_jobs <= 0) return;
-    acts = (q4_act *)calloc((size_t)n_jobs, sizeof(*acts));
-    scratch = (void **)calloc((size_t)n_jobs, sizeof(*scratch));
-    use = (int *)calloc((size_t)n_jobs, sizeof(*use));
-    if (acts && scratch && use) {
-        for (j = 0; j < n_jobs; j++) {
-            const q4_mat *m = jobs[j].m;
-            if (!q4_act_supported(m->type, m->cols)) continue;
-            scratch[j] = malloc(q4_act_scratch_bytes(m->cols));
-            if (!scratch[j]) continue;
-            q4_act_pack(&acts[j], jobs[j].x, m->cols, scratch[j]);
-            use[j] = 1;
-        }
-    } else {
-        free(acts); free(scratch); free(use);
-        acts = NULL; scratch = NULL; use = NULL;
+    memset(use, 0, sizeof(use));
+    for (j = 0; j < n_jobs && j < Q4_BUNDLE_MAX_JOBS; j++) {
+        const q4_mat *m = jobs[j].m;
+        if (!q4_act_supported(m->type, m->cols)) continue;
+        if (q4_act_scratch_bytes(m->cols) > Q4_ACT_SCRATCH_MAX) continue;
+        q4_act_pack(&acts[j], jobs[j].x, m->cols, scratch[j]);
+        use[j] = 1;
     }
 #ifdef _OPENMP
 #pragma omp parallel
@@ -325,11 +326,18 @@ void q4_matvec_bundle(const q4_matvec_job *jobs, int n_jobs)
             float *out = jobs[jj].out;
             const float *x = jobs[jj].x;
             int r, rows = m->rows;
+            uint64_t rb = q4_row_bytes(m->type, m->cols);
             if (rows < 8) continue;
 #pragma omp for schedule(guided, 8) nowait
-            for (r = 0; r < rows; r++)
-                out[r] = (use && use[jj]) ? q4_row_dot_act(&acts[jj], m, r)
-                                          : q4_row_dot(x, m, r);
+            for (r = 0; r < rows; r++) {
+#if defined(__GNUC__)
+                if (rows >= 128 && rb > 0 && rb <= 4096 && (size_t)(r + 2) < (size_t)rows)
+                    q4_prefetch_row_bytes(m->p + (size_t)(r + 2) * (size_t)rb, rb);
+#endif
+                out[r] = (jj < Q4_BUNDLE_MAX_JOBS && use[jj])
+                             ? q4_row_dot_act(&acts[jj], m, r)
+                             : q4_row_dot(x, m, r);
+            }
         }
     }
 #endif
@@ -340,13 +348,10 @@ void q4_matvec_bundle(const q4_matvec_job *jobs, int n_jobs)
         int r, rows = m->rows;
         if (rows >= 8) continue;
         for (r = 0; r < rows; r++)
-            out[r] = (use && use[j]) ? q4_row_dot_act(&acts[j], m, r)
-                                     : q4_row_dot(x, m, r);
+            out[r] = (j < Q4_BUNDLE_MAX_JOBS && use[j])
+                         ? q4_row_dot_act(&acts[j], m, r)
+                         : q4_row_dot(x, m, r);
     }
-    if (scratch) {
-        for (j = 0; j < n_jobs; j++) free(scratch[j]);
-    }
-    free(acts); free(scratch); free(use);
 }
 
 /* Batched matmul: dequantise each weight row once per token tile and reuse it

@@ -8,6 +8,17 @@
 
 typedef struct { float w; int e; } route;
 
+static inline void moe_prefetch_row(const uint8_t *p, uint64_t rb)
+{
+#if defined(__GNUC__)
+    uint64_t off;
+    for (off = 0; off < rb; off += 64)
+        __builtin_prefetch(p + off, 0, 1);
+#else
+    (void)p; (void)rb;
+#endif
+}
+
 void q4_moe_forward(q4_state *s, int l)
 {
     const q4_cfg *c = &s->m->cfg;
@@ -60,54 +71,112 @@ void q4_moe_forward(q4_state *s, int l)
       memcpy(s->moe_out, s->proj, (size_t)nembd * 4);
       Q4P_ADD(Q4P_MOE_SHARED); }
 
-    /* routed experts: one parallel region across the selected experts instead
-     * of 3*k small matvec regions. Each expert writes its own scratch, then
-     * the weighted sum is accumulated in the original expert order. */
+    /* Routed experts: flatten all independent gate/up/down rows across the
+     * selected experts and schedule them dynamically, so fast P-cores and
+     * slower E-cores share the work instead of each being bound to one whole
+     * expert.  Per-expert math and the final weighted sum order are unchanged. */
     if (k > s->d_moe_k) k = s->d_moe_k;
     { Q4P_T0();
       {
         unsigned char xn_scratch[Q4_ACT_SCRATCH_MAX];
-        q4_act axn;
+        q4_act axn, acts[32];
         int use_gate_act = q4_act_supported(L->e_gate.type, L->e_gate.cols) &&
                            q4_act_supported(L->e_up.type, L->e_up.cols) &&
                            L->e_gate.cols == nembd && L->e_up.cols == nembd;
+        int use_down = q4_act_supported(L->e_down.type, L->e_down.cols) &&
+                       L->e_down.cols == ff;
+        size_t act_stride = (q4_act_scratch_bytes(ff) + 63u) & ~(size_t)63u;
+        int total_gu = k * ff, total_down = k * nembd;
+        uint64_t rb_gate = q4_row_bytes(L->e_gate.type, L->e_gate.cols);
+        uint64_t rb_up = q4_row_bytes(L->e_up.type, L->e_up.cols);
+        uint64_t rb_down = q4_row_bytes(L->e_down.type, L->e_down.cols);
+
         if (use_gate_act) q4_act_pack(&axn, s->xn, nembd, xn_scratch);
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel
 #endif
-        for (i = 0; i < k; i++) {
-            int ex = top[i].e;
-            float *eg = s->d_moe_g + (size_t)i * (size_t)ff;
-            float *eu = s->d_moe_u + (size_t)i * (size_t)ff;
-            float *eo = s->d_moe_out + (size_t)i * (size_t)nembd;
-            int r, jj;
-            if (ex < 0 || ex >= ne) ex = 0;
-            for (r = 0; r < ff; r++)
-                eg[r] = use_gate_act ? q4_row_dot_act(&axn, &L->e_gate, ex * ff + r)
-                                     : q4_row_dot(s->xn, &L->e_gate, ex * ff + r);
-            for (r = 0; r < ff; r++)
-                eu[r] = use_gate_act ? q4_row_dot_act(&axn, &L->e_up, ex * ff + r)
-                                     : q4_row_dot(s->xn, &L->e_up, ex * ff + r);
-            for (jj = 0; jj < ff; jj++)
-                eg[jj] = q4_silu(eg[jj]) * eu[jj];
-            if (q4_act_supported(L->e_down.type, L->e_down.cols)) {
-                unsigned char ds[Q4_ACT_SCRATCH_MAX];
-                q4_act ad;
-                q4_act_pack(&ad, eg, ff, ds);
-                for (r = 0; r < nembd; r++)
-                    eo[r] = q4_row_dot_act(&ad, &L->e_down, ex * nembd + r);
-            } else {
-                for (r = 0; r < nembd; r++)
-                    eo[r] = q4_row_dot(eg, &L->e_down, ex * nembd + r);
+        {
+            int j, r, ei, ex;
+            /* Gate and up stay as separate contiguous streams per pass. */
+#ifdef _OPENMP
+#pragma omp for schedule(guided, 64)
+#endif
+            for (j = 0; j < total_gu; j++) {
+                int pj = j + 4;
+                ei = j / ff;
+                r = j - ei * ff;
+                ex = top[ei].e;
+                if (ex < 0 || ex >= ne) ex = 0;
+                if (pj < total_gu) {
+                    int pei = pj / ff, pr = pj - pei * ff, pex = top[pei].e;
+                    if (pex < 0 || pex >= ne) pex = 0;
+                    moe_prefetch_row(L->e_gate.p + ((size_t)pex * ff + pr) * rb_gate, rb_gate);
+                }
+                s->d_moe_g[(size_t)ei * (size_t)ff + (size_t)r] =
+                    use_gate_act ? q4_row_dot_act(&axn, &L->e_gate, ex * ff + r)
+                                 : q4_row_dot(s->xn, &L->e_gate, ex * ff + r);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(guided, 64)
+#endif
+            for (j = 0; j < total_gu; j++) {
+                int pj = j + 4;
+                float g, u;
+                ei = j / ff;
+                r = j - ei * ff;
+                ex = top[ei].e;
+                if (ex < 0 || ex >= ne) ex = 0;
+                if (pj < total_gu) {
+                    int pei = pj / ff, pr = pj - pei * ff, pex = top[pei].e;
+                    if (pex < 0 || pex >= ne) pex = 0;
+                    moe_prefetch_row(L->e_up.p + ((size_t)pex * ff + pr) * rb_up, rb_up);
+                }
+                g = s->d_moe_g[(size_t)ei * (size_t)ff + (size_t)r];
+                u = use_gate_act ? q4_row_dot_act(&axn, &L->e_up, ex * ff + r)
+                                 : q4_row_dot(s->xn, &L->e_up, ex * ff + r);
+                s->d_moe_g[(size_t)ei * (size_t)ff + (size_t)r] = q4_silu(g) * u;
+            }
+            if (use_down) {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (ei = 0; ei < k; ei++)
+                    q4_act_pack(&acts[ei], s->d_moe_g + (size_t)ei * (size_t)ff,
+                                ff, s->d_moe_act + (size_t)ei * act_stride);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(guided, 64)
+#endif
+            for (j = 0; j < total_down; j++) {
+                int pj = j + 8;
+                ei = j / nembd;
+                r = j - ei * nembd;
+                ex = top[ei].e;
+                if (ex < 0 || ex >= ne) ex = 0;
+                if (pj < total_down) {
+                    int pei = pj / nembd, pr = pj - pei * nembd, pex = top[pei].e;
+                    if (pex < 0 || pex >= ne) pex = 0;
+                    moe_prefetch_row(L->e_down.p + ((size_t)pex * nembd + pr) * rb_down, rb_down);
+                }
+                s->d_moe_out[(size_t)ei * (size_t)nembd + (size_t)r] =
+                    use_down ? q4_row_dot_act(&acts[ei], &L->e_down, ex * nembd + r)
+                             : q4_row_dot(s->d_moe_g + (size_t)ei * (size_t)ff,
+                                          &L->e_down, ex * nembd + r);
+            }
+            /* Weighted sum in the original expert order. */
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (j = 0; j < nembd; j++) {
+                int ii;
+                float acc = s->moe_out[j];
+                for (ii = 0; ii < k; ii++)
+                    acc += top[ii].w * s->d_moe_out[(size_t)ii * (size_t)nembd + (size_t)j];
+                s->moe_out[j] = acc;
             }
         }
       }
       Q4P_ADD(Q4P_MOE_ROUTED);
-    }
-    for (i = 0; i < k; i++) {
-        float w = top[i].w;
-        const float *eo = s->d_moe_out + (size_t)i * (size_t)nembd;
-        for (j = 0; j < nembd; j++) s->moe_out[j] += w * eo[j];
     }
 }

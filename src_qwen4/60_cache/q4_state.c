@@ -72,6 +72,8 @@ q4_state *q4_state_new(const q4_model *m, int ctx, int threads, int prefill_batc
 
     s->nsel_cap = c->sparse_budget + block + 8;
     s->scores_h = (float *)xzalloc((size_t)s->nsel_cap * (size_t)c->q_heads, 4);
+    s->sa_heap = (uint64_t *)xzalloc((size_t)(c->sparse_budget / block + 8),
+                                     sizeof(uint64_t));
     s->sel = (int *)xzalloc((size_t)s->nsel_cap, sizeof(int));
     s->selblk = (int *)xzalloc((size_t)(s->nsel_cap / block + 8), sizeof(int));
     s->bscores = (float *)xzalloc((size_t)(ctx / block + 4), 4);
@@ -114,10 +116,11 @@ q4_state *q4_state_new(const q4_model *m, int ctx, int threads, int prefill_batc
         int kcap = c->expert_used > 32 ? 32 : c->expert_used;
         if (kcap < 1) kcap = 1;
         if (c->moe_ff > 0 && c->n_embd > 0) {
+            size_t act_stride = (q4_act_scratch_bytes(c->moe_ff) + 63u) & ~(size_t)63u;
             s->d_moe_k = kcap;
             s->d_moe_g = (float *)xzalloc((size_t)kcap * (size_t)c->moe_ff, 4);
-            s->d_moe_u = (float *)xzalloc((size_t)kcap * (size_t)c->moe_ff, 4);
             s->d_moe_out = (float *)xzalloc((size_t)kcap * (size_t)c->n_embd, 4);
+            s->d_moe_act = (unsigned char *)xzalloc((size_t)kcap, act_stride);
         }
     }
     if (B > 0) {
@@ -170,7 +173,7 @@ q4_state *q4_state_new(const q4_model *m, int ctx, int threads, int prefill_batc
         !s->gout || !s->comb || !s->ga || !s->gb || !s->sq || !s->skv || !s->so ||
         !s->sqg || !s->sgate || !s->sidx_q || !s->sidx_k || !s->idx_pool || !s->res ||
         !s->inject || !s->hc_scratch || !s->scores_h || !s->sel || !s->selblk ||
-        !s->bscores || !s->hmx || !s->hsum || !s->inv_freq) goto oom;
+        !s->bscores || !s->hmx || !s->hsum || !s->sa_heap || !s->inv_freq) goto oom;
     if (B > 0 && (!s->b_res || !s->b_xn || !s->b_inject || !s->b_xn_hc ||
         !s->b_hc_lo || !s->b_hc_gate || !s->b_ple_emb || !s->b_ple_k ||
         !s->b_ple_v || !s->b_gqk || !s->b_gv || !s->b_gz || !s->b_ga ||
@@ -180,7 +183,7 @@ q4_state *q4_state_new(const q4_model *m, int ctx, int threads, int prefill_batc
         !s->b_top_w || !s->b_ass_tok || !s->b_ass_w || !s->b_counts ||
         !s->b_exp_x || !s->b_exp_g || !s->b_exp_u || !s->b_exp_d)) goto oom;
     if (s->d_moe_k > 0 &&
-        (!s->d_moe_g || !s->d_moe_u || !s->d_moe_out)) goto oom;
+        (!s->d_moe_g || !s->d_moe_out || !s->d_moe_act)) goto oom;
     if (c->ple_layer >= 0 &&
         (!s->ple_emb || !s->ple_k || !s->ple_n || !s->ple_q || !s->ple_v ||
          !s->ple_g || !s->ple_hist)) goto oom;
@@ -208,7 +211,7 @@ void q4_state_free(q4_state *s)
     free(s->ga); free(s->gb); free(s->sqg); free(s->sgate); free(s->sq);
     free(s->skv); free(s->so); free(s->sidx_q); free(s->sidx_k); free(s->idx_pool);
     free(s->res); free(s->inject); free(s->hc_scratch);
-    free(s->scores_h); free(s->sel); free(s->selblk); free(s->bscores);
+    free(s->scores_h); free(s->sel); free(s->selblk); free(s->bscores); free(s->sa_heap);
     free(s->hmx); free(s->hsum); free(s->inv_freq);
     free(s->ple_emb); free(s->ple_k); free(s->ple_n); free(s->ple_q);
     free(s->ple_v); free(s->ple_g); free(s->ple_hist);
@@ -222,7 +225,7 @@ void q4_state_free(q4_state *s)
     free(s->b_top_e); free(s->b_top_w); free(s->b_ass_tok); free(s->b_ass_w);
     free(s->b_counts); free(s->b_exp_x); free(s->b_exp_g); free(s->b_exp_u);
     free(s->b_exp_d);
-    free(s->d_moe_g); free(s->d_moe_u); free(s->d_moe_out);
+    free(s->d_moe_g); free(s->d_moe_out); free(s->d_moe_act);
     free(s);
 }
 

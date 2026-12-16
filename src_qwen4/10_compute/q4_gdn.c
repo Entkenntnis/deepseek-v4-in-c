@@ -6,6 +6,87 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(__AVX2__)
+/* Fused DeltaNet row update: decay + k-dot, then delta-axpy + q-dot, touching
+ * each 128-value state row twice instead of four times.  Accumulation order
+ * matches q4_dotf() so results are bit-identical to the unfused version. */
+static inline float q4_gdn_reduce4(__m256 s0, __m256 s1, __m256 s2, __m256 s3)
+{
+    __m256 s = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
+    __m128 lo = _mm256_castps256_ps128(s);
+    __m128 hi = _mm256_extractf128_ps(s, 1);
+    __m128 r = _mm_add_ps(lo, hi);
+    r = _mm_add_ps(r, _mm_movehl_ps(r, r));
+    r = _mm_add_ss(r, _mm_shuffle_ps(r, r, 1));
+    return _mm_cvtss_f32(r);
+}
+
+static inline void q4_gdn_row_step(float *row, const float *k, const float *q,
+                                   int dk, float decay, float beta, float v,
+                                   float *out)
+{
+    __m256 vd = _mm256_set1_ps(decay);
+    __m256 k0 = _mm256_setzero_ps(), k1 = _mm256_setzero_ps();
+    __m256 k2 = _mm256_setzero_ps(), k3 = _mm256_setzero_ps();
+    __m256 q0 = _mm256_setzero_ps(), q1 = _mm256_setzero_ps();
+    __m256 q2 = _mm256_setzero_ps(), q3 = _mm256_setzero_ps();
+    int j = 0;
+    float kv, delta;
+    __m256 vdelta;
+    for (; j + 32 <= dk; j += 32) {
+        __m256 r0 = _mm256_mul_ps(_mm256_loadu_ps(row + j + 0), vd);
+        __m256 r1 = _mm256_mul_ps(_mm256_loadu_ps(row + j + 8), vd);
+        __m256 r2 = _mm256_mul_ps(_mm256_loadu_ps(row + j + 16), vd);
+        __m256 r3 = _mm256_mul_ps(_mm256_loadu_ps(row + j + 24), vd);
+        _mm256_storeu_ps(row + j + 0, r0);
+        _mm256_storeu_ps(row + j + 8, r1);
+        _mm256_storeu_ps(row + j + 16, r2);
+        _mm256_storeu_ps(row + j + 24, r3);
+        k0 = _mm256_fmadd_ps(r0, _mm256_loadu_ps(k + j + 0), k0);
+        k1 = _mm256_fmadd_ps(r1, _mm256_loadu_ps(k + j + 8), k1);
+        k2 = _mm256_fmadd_ps(r2, _mm256_loadu_ps(k + j + 16), k2);
+        k3 = _mm256_fmadd_ps(r3, _mm256_loadu_ps(k + j + 24), k3);
+    }
+    for (; j + 8 <= dk; j += 8) {
+        __m256 r0 = _mm256_mul_ps(_mm256_loadu_ps(row + j), vd);
+        _mm256_storeu_ps(row + j, r0);
+        k0 = _mm256_fmadd_ps(r0, _mm256_loadu_ps(k + j), k0);
+    }
+    kv = q4_gdn_reduce4(k0, k1, k2, k3);
+    for (; j < dk; j++) {
+        row[j] *= decay;
+        kv += row[j] * k[j];
+    }
+    delta = (v - kv) * beta;
+    vdelta = _mm256_set1_ps(delta);
+    j = 0;
+    for (; j + 32 <= dk; j += 32) {
+        __m256 r0 = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(k + j + 0), _mm256_loadu_ps(row + j + 0));
+        __m256 r1 = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(k + j + 8), _mm256_loadu_ps(row + j + 8));
+        __m256 r2 = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(k + j + 16), _mm256_loadu_ps(row + j + 16));
+        __m256 r3 = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(k + j + 24), _mm256_loadu_ps(row + j + 24));
+        _mm256_storeu_ps(row + j + 0, r0);
+        _mm256_storeu_ps(row + j + 8, r1);
+        _mm256_storeu_ps(row + j + 16, r2);
+        _mm256_storeu_ps(row + j + 24, r3);
+        q0 = _mm256_fmadd_ps(r0, _mm256_loadu_ps(q + j + 0), q0);
+        q1 = _mm256_fmadd_ps(r1, _mm256_loadu_ps(q + j + 8), q1);
+        q2 = _mm256_fmadd_ps(r2, _mm256_loadu_ps(q + j + 16), q2);
+        q3 = _mm256_fmadd_ps(r3, _mm256_loadu_ps(q + j + 24), q3);
+    }
+    for (; j + 8 <= dk; j += 8) {
+        __m256 r0 = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(k + j), _mm256_loadu_ps(row + j));
+        _mm256_storeu_ps(row + j, r0);
+        q0 = _mm256_fmadd_ps(r0, _mm256_loadu_ps(q + j), q0);
+    }
+    *out = q4_gdn_reduce4(q0, q1, q2, q3);
+    for (; j < dk; j++) {
+        row[j] += delta * k[j];
+        *out += row[j] * q[j];
+    }
+}
+#endif
+
 void q4_gdn_recur(q4_state *s, int l)
 {
     const q4_cfg *c = &s->m->cfg;
@@ -18,75 +99,104 @@ void q4_gdn_recur(q4_state *s, int l)
     int v_dim = nv * dk;
     int ch = qk_dim + v_dim;
     int clen = c->gdn_conv;
-    int h, i, t;
+    const float qscale = 1.0f / q4_sqrtf((float)dk);
 
-    memcpy(s->comb, s->gqk, (size_t)qk_dim * 4);
-    memcpy(s->comb + qk_dim, s->gv, (size_t)v_dim * 4);
-
+    /* Shift the causal convolution history once, then run the per-channel
+     * convolution+SiLU, q/k L2 normalisation, per-head recurrence and output
+     * gate/norm as parallel worksharing loops inside one thread-team region. */
     memmove(gc->conv + ch, gc->conv, (size_t)(clen - 1) * (size_t)ch * sizeof(float));
-    memcpy(gc->conv, s->comb, (size_t)ch * sizeof(float));
-    for (t = 0; t < ch; t++) {
-        float acc = 0.0f;
-        const float *w = L->conv_w + (size_t)t * (size_t)clen;
-        for (i = 0; i < clen; i++)
-            acc += w[i] * gc->conv[(size_t)(clen - 1 - i) * (size_t)ch + (size_t)t];
-        s->comb[t] = acc;
-    }
-    for (i = 0; i < ch; i++) s->comb[i] = q4_silu(s->comb[i]);
-    memcpy(s->gqk, s->comb, (size_t)qk_dim * 4);
-    memcpy(s->gv, s->comb + qk_dim, (size_t)v_dim * 4);
 
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
     {
-        const float qscale = 1.0f / q4_sqrtf((float)dk);
-        for (h = 0; h < nqk; h++) {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int t = 0; t < ch; t++) {
+            const float *w = L->conv_w + (size_t)t * (size_t)clen;
+            float cur = t < qk_dim ? s->gqk[t] : s->gv[t - qk_dim];
+            float acc;
+            int i;
+            gc->conv[t] = cur;
+            acc = w[0] * gc->conv[(size_t)(clen - 1) * (size_t)ch + (size_t)t];
+            for (i = 1; i < clen; i++)
+                acc += w[i] * gc->conv[(size_t)(clen - 1 - i) * (size_t)ch + (size_t)t];
+            cur = q4_silu(acc);
+            if (t < qk_dim) s->gqk[t] = cur;
+            else s->gv[t - qk_dim] = cur;
+        }
+
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int h = 0; h < nqk; h++) {
             float *qv = s->gqk + (size_t)h * (size_t)dk;
             float *kv = s->gqk + (size_t)(qk_dim / 2) + (size_t)h * (size_t)dk;
             float nq = q4_dotf(qv, qv, dk);
             float nk = q4_dotf(kv, kv, dk);
             float iq = qscale / q4_sqrtf(nq + c->rms_eps);
             float ik = 1.0f / q4_sqrtf(nk + c->rms_eps);
+            int i;
             for (i = 0; i < dk; i++) { qv[i] *= iq; kv[i] *= ik; }
         }
-    }
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(dynamic, 1)
 #endif
-    for (h = 0; h < nv; h++) {
-        int qh = h % nqk;
-        int ii;
-        const float *q = s->gqk + (size_t)qh * (size_t)dk;
-        const float *k = s->gqk + (size_t)(nqk * dk) + (size_t)qh * (size_t)dk;
-        const float *v = s->gv + (size_t)h * (size_t)dk;
-        float *S = gc->S + (size_t)h * (size_t)dk * (size_t)dk;
-        float *out = s->gout + (size_t)h * (size_t)dk;
-        float decay, beta, a_in;
+        for (int h = 0; h < nv; h++) {
+            int qh = h % nqk;
+            int ii;
+            const float *q = s->gqk + (size_t)qh * (size_t)dk;
+            const float *k = s->gqk + (size_t)(nqk * dk) + (size_t)qh * (size_t)dk;
+            const float *v = s->gv + (size_t)h * (size_t)dk;
+            float *S = gc->S + (size_t)h * (size_t)dk * (size_t)dk;
+            float *out = s->gout + (size_t)h * (size_t)dk;
+            float decay, beta, a_in;
 
-        a_in = s->ga[h];
-        if (L->dt_bias) a_in += L->dt_bias[h];
-        decay = q4_expf(L->alog[h] * q4_softplus(a_in));
-        beta = q4_sigmoid(s->gb[h]);
+            a_in = s->ga[h];
+            if (L->dt_bias) a_in += L->dt_bias[h];
+            decay = q4_expf(L->alog[h] * q4_softplus(a_in));
+            beta = q4_sigmoid(s->gb[h]);
 
-        for (ii = 0; ii < dk * dk; ii++) S[ii] *= decay;
-        for (ii = 0; ii < dk; ii++) {
-            float kv = q4_dotf(S + (size_t)ii * (size_t)dk, k, dk);
-            float delta = (v[ii] - kv) * beta;
-            q4_vec_axpy(S + (size_t)ii * (size_t)dk, delta, k, dk);
-            out[ii] = q4_dotf(S + (size_t)ii * (size_t)dk, q, dk);
+#if defined(__AVX2__)
+            if ((dk & 31) == 0) {
+                for (ii = 0; ii < dk; ii++)
+                    q4_gdn_row_step(S + (size_t)ii * (size_t)dk, k, q, dk,
+                                    decay, beta, v[ii], &out[ii]);
+            } else
+#endif
+            {
+            for (ii = 0; ii < dk * dk; ii++) S[ii] *= decay;
+            for (ii = 0; ii < dk; ii++) {
+                float kv = q4_dotf(S + (size_t)ii * (size_t)dk, k, dk);
+                float delta = (v[ii] - kv) * beta;
+                q4_vec_axpy(S + (size_t)ii * (size_t)dk, delta, k, dk);
+                out[ii] = q4_dotf(S + (size_t)ii * (size_t)dk, q, dk);
+            }
+            }
         }
-    }
 
-    if (L->gdn_norm) {
-        for (h = 0; h < nv; h++) {
-            float *o = s->gout + (size_t)h * (size_t)dk;
-            const float *z = s->gz + (size_t)h * (size_t)dk;
-            float ss = q4_dotf(o, o, dk);
-            float inv = 1.0f / q4_sqrtf(ss / (float)dk + c->rms_eps);
-            for (i = 0; i < dk; i++)
-                o[i] = o[i] * inv * L->gdn_norm[i] * q4_sigmoid(z[i]);
+        if (L->gdn_norm) {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int h = 0; h < nv; h++) {
+                float *o = s->gout + (size_t)h * (size_t)dk;
+                const float *z = s->gz + (size_t)h * (size_t)dk;
+                float ss = q4_dotf(o, o, dk);
+                float inv = 1.0f / q4_sqrtf(ss / (float)dk + c->rms_eps);
+                int i;
+                for (i = 0; i < dk; i++)
+                    o[i] = o[i] * inv * L->gdn_norm[i] * q4_sigmoid(z[i]);
+            }
+        } else {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int i = 0; i < v_dim; i++)
+                s->gout[i] *= q4_silu(s->gz[i]);
         }
-    } else {
-        for (i = 0; i < v_dim; i++) s->gout[i] *= q4_silu(s->gz[i]);
     }
 }
 

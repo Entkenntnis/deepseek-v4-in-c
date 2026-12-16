@@ -89,7 +89,7 @@ void q4_sa_attend(q4_state *s, int l, int pos)
     int nsel = 0, nblk_sel = 0, i, h, t, j;
     int group = c->q_heads / (c->kv_heads ? c->kv_heads : 1);
     float scale;
-    cand *heap = (cand *)malloc((size_t)(budget_blocks + 4) * sizeof(cand));
+    cand *heap = (cand *)s->sa_heap;
     if (!heap) return;
 
     if (L->idx_qnorm)
@@ -183,44 +183,42 @@ void q4_sa_attend(q4_state *s, int l, int pos)
     scale = 1.0f / q4_sqrtf((float)hd);
     {
         int cap = s->nsel_cap;
-        for (h = 0; h < c->q_heads; h++) { s->hmx[h] = -1e30f; s->hsum[h] = 0.0f; }
-        for (i = 0; i < nsel; i++) {
-            int tok = s->sel[i];
-            for (h = 0; h < c->q_heads; h++) {
-                int kh = group > 0 ? h / group : 0;
-                const float *kr = sc->k + (size_t)tok * kvd + (size_t)kh * hd;
-                float sc_ = q4_dotf(s->sq + (size_t)h * hd, kr, hd) * scale;
-                s->scores_h[(size_t)h * cap + i] = sc_;
-                if (sc_ > s->hmx[h]) s->hmx[h] = sc_;
-            }
-        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
         for (h = 0; h < c->q_heads; h++) {
-            float *row = s->scores_h + (size_t)h * cap;
-            float sum = 0.0f;
+            int kh = group > 0 ? h / group : 0;
+            int i, j;
+            float mx = -1e30f, sum = 0.0f;
+            float *row = s->scores_h + (size_t)h * (size_t)cap;
+            float *out = s->so + (size_t)h * (size_t)hd;
+            const float *q = s->sq + (size_t)h * (size_t)hd;
             for (i = 0; i < nsel; i++) {
-                float e = q4_expf(row[i] - s->hmx[h]);
-                row[i] = e; sum += e;
+                int tok = s->sel[i];
+                const float *kr = sc->k + (size_t)tok * (size_t)kvd +
+                                  (size_t)kh * (size_t)hd;
+                float sc_ = q4_dotf(q, kr, hd) * scale;
+                row[i] = sc_;
+                if (sc_ > mx) mx = sc_;
             }
-            s->hsum[h] = sum > 0.0f ? sum : 1.0f;
-        }
-        memset(s->so, 0, (size_t)c->q_heads * hd * 4);
-        for (i = 0; i < nsel; i++) {
-            int tok = s->sel[i];
-            for (h = 0; h < c->q_heads; h++) {
-                int kh = group > 0 ? h / group : 0;
-                float w = s->scores_h[(size_t)h * cap + i] / s->hsum[h];
-                float *out = s->so + (size_t)h * hd;
-                const float *vv = sc->v + (size_t)tok * kvd + (size_t)kh * hd;
+            for (i = 0; i < nsel; i++) {
+                float e = q4_expf(row[i] - mx);
+                row[i] = e;
+                sum += e;
+            }
+            if (sum <= 0.0f) sum = 1.0f;
+            for (j = 0; j < hd; j++) out[j] = 0.0f;
+            for (i = 0; i < nsel; i++) {
+                int tok = s->sel[i];
+                float w = row[i] / sum;
+                const float *vv = sc->v + (size_t)tok * (size_t)kvd +
+                                  (size_t)kh * (size_t)hd;
                 for (j = 0; j < hd; j++) out[j] += w * vv[j];
             }
-        }
-        for (h = 0; h < c->q_heads; h++) {
-            float *out = s->so + (size_t)h * hd;
-            for (i = 0; i < hd; i++)
-                out[i] *= q4_sigmoid(s->sgate[(size_t)h * hd + i]);
+            for (j = 0; j < hd; j++)
+                out[j] *= q4_sigmoid(s->sgate[(size_t)h * (size_t)hd + (size_t)j]);
         }
     }
-    free(heap);
 }
 
 typedef struct {

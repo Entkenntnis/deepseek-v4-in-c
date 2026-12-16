@@ -134,6 +134,7 @@ typedef struct {
     float *gqk, *gv, *ga, *gb, *gz, *gout, *comb;
     float *sq, *sqg, *sgate, *skv, *so, *sidx_q, *sidx_k, *idx_pool;
     float *scores_h, *hmx, *hsum;
+    uint64_t *sa_heap;
     int nsel_cap;
     int *sel, *selblk;
     float *bscores;
@@ -155,8 +156,9 @@ typedef struct {
     float *b_ass_w;
     float *b_exp_x, *b_exp_g, *b_exp_u, *b_exp_d;
 
-    /* Decode MoE scratch: one gate/up/output slot per selected expert. */
-    float *d_moe_g, *d_moe_u, *d_moe_out;
+    /* Decode MoE scratch: one output slot and packed activation per expert. */
+    float *d_moe_g, *d_moe_out;
+    unsigned char *d_moe_act;
     int d_moe_k;
 } q4_state;
 
