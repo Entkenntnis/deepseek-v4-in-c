@@ -1,0 +1,3059 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Qwen4 · Decoder-Layer in 3D</title>
+<style>
+  :root {
+    --bg: #05070c;
+    --panel: rgba(5, 11, 22, 0.86);
+    --line: rgba(148, 163, 184, 0.17);
+    --text: #dbeafe;
+    --muted: #8da0b8;
+    --cyan: #67e8f9;
+    --teal: #2dd4bf;
+    --green: #34d399;
+    --violet: #c084fc;
+    --orange: #fb923c;
+    --gold: #fbbf24;
+    --rose: #f472b6;
+    --slate: #94a3b8;
+    --blue: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+  body {
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+                 "Segoe UI", sans-serif;
+    color: var(--text);
+  }
+  #scene { position: fixed; inset: 0; }
+  #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  .panel {
+    position: fixed;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(14px);
+    border-radius: 14px;
+  }
+
+  #hud {
+    top: 18px;
+    left: 18px;
+    width: min(415px, calc(100vw - 36px));
+    padding: 15px 17px;
+    pointer-events: none;
+    max-height: calc(100vh - 150px);
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  #hud h1 { margin: 0 0 3px; font-size: 17px; font-weight: 650; letter-spacing: 0.015em; }
+  #hud .sub { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+  #hud .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  #hud .tag {
+    padding: 3px 8px;
+    border: 1px solid rgba(103, 232, 249, 0.22);
+    border-radius: 999px;
+    color: var(--cyan);
+    background: rgba(8, 47, 73, 0.25);
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  #hud .tag.green { border-color: rgba(52, 211, 153, 0.25); color: #6ee7b7; background: rgba(6, 78, 59, 0.25); }
+  #hud .tag.gold { border-color: rgba(251, 191, 36, 0.25); color: #fcd34d; background: rgba(120, 53, 15, 0.22); }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 11px; }
+  .stats > div {
+    padding: 6px 8px;
+    border: 1px solid rgba(148, 163, 184, 0.13);
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.48);
+  }
+  .stats span {
+    display: block;
+    color: var(--muted);
+    font-size: 8.5px;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+  }
+  .stats b { display: block; margin-top: 2px; color: #e2e8f0; font-size: 10.5px; font-weight: 600; line-height: 1.35; }
+
+  .legend {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(148, 163, 184, 0.12);
+    display: grid;
+    gap: 7px;
+  }
+  .legend .row {
+    display: grid;
+    grid-template-columns: 30px 1fr;
+    align-items: center;
+    gap: 9px;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.35;
+  }
+  .legend .row b { color: #cbd5e1; font-weight: 600; }
+  .legend .sample { width: 24px; height: 19px; position: relative; display: inline-block; }
+  .sample.activation::before {
+    content: ""; position: absolute; left: 3px; top: 2px; width: 15px; height: 12px; border-radius: 2px;
+    background: linear-gradient(135deg, #a5f3fc, #0891b2); box-shadow: 0 0 11px rgba(103, 232, 249, 0.55);
+  }
+  .sample.activation::after {
+    content: ""; position: absolute; left: 8px; top: 0; width: 15px; height: 12px;
+    border: 1px solid rgba(165, 243, 252, 0.38); border-radius: 2px;
+  }
+  .sample.weight::before {
+    content: ""; position: absolute; left: 2px; top: 3px; width: 19px; height: 12px; border-radius: 2px;
+    border: 1px dashed rgba(203, 213, 225, 0.65);
+    background:
+      linear-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px) 0 0 / 6px 5px,
+      linear-gradient(90deg, rgba(148, 163, 184, 0.22) 1px, transparent 1px) 0 0 / 7px 5px,
+      rgba(51, 65, 85, 0.44);
+  }
+  .sample.op::before {
+    content: ""; position: absolute; left: 7px; top: 0; width: 16px; height: 16px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #fef3c7, #f59e0b 55%, #b45309);
+    box-shadow: 0 0 12px rgba(251, 191, 36, 0.55);
+  }
+  .sample.state::before {
+    content: ""; position: absolute; left: 2px; top: 3px; width: 20px; height: 13px; border-radius: 2px;
+    border: 1px solid rgba(52, 211, 153, 0.7);
+    background:
+      linear-gradient(rgba(52, 211, 153, 0.35) 1px, transparent 1px) 0 0 / 5px 4px,
+      linear-gradient(90deg, rgba(52, 211, 153, 0.25) 1px, transparent 1px) 0 0 / 5px 4px,
+      rgba(6, 78, 59, 0.6);
+  }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; pointer-events: auto; }
+  .actions button { padding: 6px 9px; font-size: 10.5px; }
+
+  #views {
+    left: 18px;
+    bottom: 18px;
+    padding: 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: min(820px, calc(100vw - 360px));
+  }
+  .mode-row, .view-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .mode-row { padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); }
+  .row-label {
+    color: var(--muted); font-size: 9px; letter-spacing: 0.14em; text-transform: uppercase;
+    padding: 0 3px;
+  }
+  button {
+    appearance: none;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    background: rgba(15, 23, 42, 0.72);
+    color: #cbd5e1;
+    border-radius: 9px;
+    padding: 7px 9px;
+    font: inherit;
+    font-size: 10.5px;
+    cursor: pointer;
+    transition: 140ms ease;
+    white-space: nowrap;
+  }
+  button:hover {
+    border-color: rgba(103, 232, 249, 0.45);
+    color: #f8fafc;
+    background: rgba(8, 47, 73, 0.62);
+  }
+  button.active {
+    border-color: rgba(103, 232, 249, 0.48);
+    color: #ecfeff;
+    background: rgba(8, 47, 73, 0.78);
+    box-shadow: inset 0 0 0 1px rgba(103, 232, 249, 0.12);
+  }
+  button.mode-btn.active {
+    border-color: rgba(52, 211, 153, 0.55);
+    color: #ecfdf5;
+    background: rgba(6, 78, 59, 0.62);
+    box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.14);
+  }
+  button.mode-btn[data-mode="sa"].active {
+    border-color: rgba(96, 165, 250, 0.6);
+    background: rgba(30, 58, 138, 0.62);
+    box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.15);
+  }
+  button.mode-btn[data-mode="ple"].active {
+    border-color: rgba(244, 114, 182, 0.55);
+    background: rgba(131, 24, 67, 0.55);
+    box-shadow: inset 0 0 0 1px rgba(244, 114, 182, 0.14);
+  }
+
+  #info {
+    right: 18px;
+    top: 18px;
+    width: min(350px, calc(100vw - 36px));
+    padding: 15px 16px;
+    pointer-events: none;
+    max-height: calc(100vh - 150px);
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  #info .kicker, .sheet .kicker {
+    color: var(--muted); font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase;
+  }
+  #info h2 { margin: 7px 0 4px; font-size: 16px; font-weight: 600; line-height: 1.25; }
+  #info .shape {
+    color: var(--cyan); font-size: 11.5px; line-height: 1.45;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .metrics { display: grid; gap: 5px; margin-top: 8px; }
+  .metric {
+    display: grid; grid-template-columns: 104px 1fr; gap: 8px;
+    font-size: 10.5px; line-height: 1.45;
+    padding: 5px 7px; border-radius: 6px; background: rgba(15, 23, 42, 0.52);
+    border: 1px solid rgba(148, 163, 184, 0.10);
+  }
+  .metric .k { color: #7f93ab; font-size: 9.5px; text-transform: uppercase; letter-spacing: .06em; padding-top: 1px; }
+  .metric .v {
+    color: #dbeafe; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px; overflow-wrap: anywhere; white-space: pre-wrap;
+  }
+  .metric.hi .v { color: #fcd34d; }
+  #info .formula, .formula {
+    margin-top: 8px; padding: 7px 8px; border-radius: 6px;
+    background: rgba(66, 32, 6, 0.34); border: 1px solid rgba(251, 191, 36, 0.16);
+    color: #fcd34d; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  #info .desc { margin: 9px 0 0; color: #a9bacd; font-size: 11.5px; line-height: 1.55; }
+  #info .hint {
+    margin-top: 11px; padding-top: 9px; border-top: 1px solid rgba(148, 163, 184, 0.10);
+    color: #64748b; font-size: 10.5px; line-height: 1.5;
+  }
+
+  #tokenbar {
+    right: 18px; bottom: 18px;
+    padding: 9px 12px;
+    min-width: 285px;
+    max-width: calc(100vw - 36px);
+    display: flex; align-items: center; gap: 9px;
+    font-size: 10.5px; color: var(--muted);
+  }
+  #tokenbar input[type="range"] { flex: 1; accent-color: var(--teal); min-width: 80px; }
+  #tokenbar b { color: #d1fae5; font-weight: 600; }
+  #tokenbar .pos {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #5eead4; white-space: nowrap;
+  }
+
+  #tooltip {
+    position: fixed; pointer-events: none;
+    background: rgba(2, 6, 23, 0.95);
+    border: 1px solid rgba(103, 232, 249, 0.28);
+    border-radius: 8px;
+    padding: 7px 9px;
+    color: #e2e8f0; font-size: 11px; line-height: 1.45;
+    opacity: 0; transform: translate(12px, 12px);
+    transition: opacity 90ms ease;
+    z-index: 60; max-width: 360px;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.40);
+  }
+
+  #drawer {
+    position: fixed; inset: 0; z-index: 50;
+    display: none; align-items: center; justify-content: center;
+    padding: 28px;
+    background: rgba(2, 6, 23, 0.68);
+    backdrop-filter: blur(5px);
+  }
+  #drawer.open { display: flex; }
+  #drawer .sheet {
+    position: relative; inset: auto;
+    width: min(1120px, 100%);
+    max-height: 88vh;
+    display: flex; flex-direction: column;
+    background: rgba(5, 11, 22, 0.97);
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.65);
+  }
+  .sheet-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+    padding: 16px 18px 12px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .sheet-head h2 { margin: 5px 0 0; font-size: 18px; font-weight: 620; }
+  .sheet-tabs { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  #drawerClose { min-width: 34px; font-size: 16px; line-height: 1; padding: 6px 10px; }
+  .sheet-body { padding: 15px 18px 20px; overflow: auto; }
+  .drawer-note { color: #8da0b8; font-size: 11px; line-height: 1.55; margin: 0 0 12px; }
+  .drawer-note b { color: #cbd5e1; }
+  .stack-wrap { overflow-x: auto; padding-bottom: 6px; }
+  .stack-grid { display: grid; grid-template-columns: repeat(10, minmax(78px, 1fr)); gap: 7px; min-width: 850px; }
+  .stack-cell {
+    position: relative; text-align: left; padding: 8px 8px 7px;
+    min-height: 66px; border-radius: 9px;
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    background: rgba(6, 78, 59, 0.23);
+    white-space: normal;
+  }
+  .stack-cell.sa { border-color: rgba(96, 165, 250, 0.38); background: rgba(30, 58, 138, 0.26); }
+  .stack-cell.ple { border-color: rgba(244, 114, 182, 0.48); background: rgba(131, 24, 67, 0.27); }
+  .stack-cell .ln { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 650; color: #f8fafc; }
+  .stack-cell .ty { display: block; margin-top: 3px; font-size: 8.5px; letter-spacing: 0.07em; text-transform: uppercase; color: #6ee7b7; }
+  .stack-cell.sa .ty { color: #93c5fd; }
+  .stack-cell.ple .ty { color: #f9a8d4; }
+  .stack-cell .meta { display: block; margin-top: 5px; font-size: 8.5px; color: #94a3b8; line-height: 1.35; }
+  .stack-cell:hover { filter: brightness(1.25); }
+  .stack-io {
+    display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px;
+  }
+  .pill {
+    padding: 6px 9px; border-radius: 8px; font-size: 10px; color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.58); border: 1px solid rgba(148, 163, 184, 0.15);
+  }
+  .pill b { color: #67e8f9; font-weight: 600; }
+  .pill.gold b { color: #fcd34d; }
+  .pill.green b { color: #6ee7b7; }
+  .summary-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0 4px; }
+  .summary-card {
+    padding: 9px 10px; border-radius: 9px; background: rgba(15, 23, 42, 0.58);
+    border: 1px solid rgba(148, 163, 184, 0.13);
+  }
+  .summary-card span { display: block; color: #7f93ab; font-size: 8.5px; letter-spacing: .1em; text-transform: uppercase; }
+  .summary-card b { display: block; margin-top: 3px; color: #e2e8f0; font-size: 12px; font-weight: 600; line-height: 1.35; }
+  h3.sec { margin: 18px 0 7px; font-size: 12.5px; font-weight: 620; color: #dbeafe; letter-spacing: .01em; }
+  h3.sec small { color: #7f93ab; font-weight: 400; font-size: 10.5px; margin-left: 6px; }
+  .tbl-wrap { overflow-x: auto; border: 1px solid rgba(148, 163, 184, 0.13); border-radius: 9px; }
+  table.data { width: 100%; border-collapse: collapse; font-size: 10px; min-width: 760px; }
+  table.data th {
+    text-align: left; padding: 8px 9px; color: #8da0b8; font-size: 8.5px; letter-spacing: .1em;
+    text-transform: uppercase; font-weight: 600; background: rgba(15, 23, 42, 0.72);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14); white-space: nowrap;
+  }
+  table.data td {
+    padding: 7px 9px; border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+    vertical-align: top; line-height: 1.45; color: #cbd5e1;
+  }
+  table.data tr:last-child td { border-bottom: 0; }
+  table.data td.mono, table.data th.num, table.data td.num {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  table.data td.num, table.data th.num { text-align: right; white-space: nowrap; color: #bfdbfe; }
+  table.data td.name { color: #e2e8f0; font-weight: 600; white-space: nowrap; }
+  table.data td .sub { display: block; color: #7f93ab; font-size: 9px; margin-top: 2px; white-space: normal; }
+  table.data tr.hl td { background: rgba(8, 47, 73, 0.24); }
+  .tag-mini { display:inline-block; padding:1px 5px; border-radius:4px; font-size:8.5px; margin-right:4px; background: rgba(52,211,153,.14); color:#6ee7b7; }
+  .tag-mini.sa { background: rgba(96,165,250,.16); color:#93c5fd; }
+  .tag-mini.ple { background: rgba(244,114,182,.16); color:#f9a8d4; }
+
+  .act-label, .weight-label, .op-label, .edge-label, .lane-label, .state-label, .state-status {
+    user-select: none; pointer-events: none; white-space: nowrap; text-shadow: 0 1px 3px #000;
+  }
+  .act-label {
+    color: #d9fbff; font-size: 9.5px; line-height: 1.25; padding: 2px 6px; border-radius: 5px;
+    background: rgba(2, 20, 30, 0.78); border: 1px solid rgba(103, 232, 249, 0.24);
+    border-left: 2px solid rgba(103, 232, 249, 0.85);
+  }
+  .act-label b, .weight-label b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+  .act-label b { color: #67e8f9; }
+  .act-label .bytes { color: #93a9bf; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8.5px; }
+
+  .weight-label {
+    color: #cbd5e1; font-size: 8.5px; line-height: 1.35; padding: 3px 6px; border-radius: 5px;
+    background: rgba(15, 23, 42, 0.90); border: 1px dashed rgba(203, 213, 225, 0.40);
+    max-width: 230px; white-space: normal;
+  }
+  .weight-label b { color: #fbbf24; }
+  .weight-label .bytes { display: block; color: #93a9bf; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; margin-top: 1px; }
+
+  .op-label {
+    max-width: 220px; white-space: normal; text-align: center; padding: 4px 7px; border-radius: 7px;
+    color: #f8fafc; background: rgba(2, 6, 23, 0.86); border: 1px solid rgba(148, 163, 184, 0.20);
+    border-left: 2px solid rgba(251, 191, 36, 0.7); line-height: 1.3;
+  }
+  .op-label .op-title { display: block; font-size: 10px; font-weight: 650; }
+  .op-label .op-io {
+    display: none; margin-top: 2px; color: #93c5fd; font-size: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.4; white-space: normal;
+  }
+  .op-label.show-io .op-io { display: block; }
+  .op-label.quiet {
+    padding: 2px 5px; border-color: rgba(148, 163, 184, 0.10); background: rgba(2, 6, 23, 0.60);
+    max-width: none; white-space: nowrap;
+  }
+  .op-label.quiet .op-title { font-size: 9px; font-weight: 550; color: #cbd5e1; }
+  .op-label.quiet .op-io { display: none; }
+
+  .edge-label {
+    color: #bff7ff; font-size: 8px; line-height: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    padding: 2px 4px; border-radius: 4px; background: rgba(2, 12, 24, 0.78);
+    border: 1px solid rgba(103, 232, 249, 0.16);
+  }
+  .edge-label .bytes { color: #93a9bf; }
+  .edge-label.state { color: #fde68a; border-color: rgba(251, 191, 36, 0.22); background: rgba(41, 26, 3, 0.78); }
+  .state-label {
+    color: #d1fae5; font-size: 9.5px; padding: 2px 6px; border-radius: 5px;
+    background: rgba(2, 20, 17, 0.84); border: 1px solid rgba(52, 211, 153, 0.28);
+    border-left: 2px solid rgba(52, 211, 153, 0.85);
+  }
+  .state-label b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #6ee7b7; }
+  .state-status {
+    color: #94a3b8; font-size: 8.5px; line-height: 1.2; padding: 1px 5px; border-radius: 4px;
+    background: rgba(2, 6, 23, 0.78); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .lane-label {
+    color: #64748b; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase;
+    padding: 2px 6px; border-radius: 4px; background: rgba(2, 6, 23, 0.45);
+  }
+
+  @media (max-width: 1120px) {
+    #info { width: 300px; }
+    #views { max-width: calc(100vw - 36px); bottom: 70px; }
+    #tokenbar { min-width: 250px; }
+  }
+  @media (max-width: 820px) {
+    #hud { width: calc(100vw - 36px); max-height: 38vh; }
+    #info { display: none; }
+    #views { bottom: 66px; }
+    .stats { grid-template-columns: 1fr 1fr; }
+    .summary-grid { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<div id="scene"></div>
+
+<div id="hud" class="panel">
+  <h1>Qwen4 · Decoder-Layer in 3D</h1>
+  <p class="sub" id="hudSub">
+    40 Layer: 30× Gated DeltaNet + 10× Block-Sparse Attention, 4 Residual-Streams,
+    256 Experten (Top-8) und PLE in Layer 1.
+  </p>
+  <div class="tags" id="hudTags"></div>
+  <div class="stats">
+    <div><span>Layer-Typ</span><b id="statMode">—</b></div>
+    <div><span>State / Layer</span><b id="statState">—</b></div>
+    <div><span>Gewichte / Layer</span><b id="statWeights">—</b></div>
+    <div><span>Aktivierungen</span><b>f32 · x̂ 8 KiB · h 32 KiB</b></div>
+  </div>
+  <div class="legend">
+    <div class="row">
+      <span class="sample activation"></span>
+      <span><b>Aktivierung</b> — f32-Block. Breite wächst mit √Werte; exakte Form und Bytes stehen im Label und an jeder Kante.</span>
+    </div>
+    <div class="row">
+      <span class="sample state"></span>
+      <span><b>Zustand</b> — persistent über Tokens: GDN-Matrix <b>S</b>, Conv-Historie, KV- und Indexer-Cache.</span>
+    </div>
+    <div class="row">
+      <span class="sample weight"></span>
+      <span><b>Gewicht</b> — statische Parameter. Platte zeigt Matrix, Label nennt Form, Parameter und f32-Größe.</span>
+    </div>
+    <div class="row">
+      <span class="sample op"></span>
+      <span><b>Operation</b> — Kugel. Hover/Klick zeigt konkrete Rechnung, Ein-/Ausgaben und MACs pro Token.</span>
+    </div>
+  </div>
+  <div class="actions">
+    <button id="btnStack">Layer-Stack (40)</button>
+    <button id="btnSizes">Größen &amp; Ops</button>
+  </div>
+</div>
+
+<div id="views" class="panel">
+  <div class="mode-row">
+    <span class="row-label">Layer</span>
+    <button class="mode-btn" data-mode="gdn">GDN · 30×</button>
+    <button class="mode-btn" data-mode="sa">Full Attention · 10×</button>
+    <button class="mode-btn" data-mode="ple">Layer 1 · GDN + PLE</button>
+  </div>
+  <div class="view-row" id="viewButtons"></div>
+</div>
+
+<div id="info" class="panel">
+  <div class="kicker" id="infoKicker">Inspektor</div>
+  <h2 id="infoTitle">Qwen4-Decoder-Layer</h2>
+  <div class="shape" id="infoShape"></div>
+  <div class="metrics" id="infoMetrics"></div>
+  <div class="formula" id="infoFormula" style="display:none"></div>
+  <p class="desc" id="infoDesc"></p>
+  <div class="hint" id="infoHint">
+    Ziehen = drehen · Rad = zoomen · Rechtsziehen = verschieben · Klick auf Block, Platte,
+    Kugel oder Zustand = Details. Die Ansichts-Buttons isolieren einen Pfad; im Überblick
+    erscheinen Details und Kantenformen beim Hover bzw. in den Pfad-Ansichten.
+  </div>
+</div>
+
+<div id="tokenbar" class="panel">
+  <span>Kontextposition</span>
+  <input id="tokenSlider" type="range" min="0" max="8191" value="3072" />
+  <span class="pos" id="tokenPos">3072</span>
+</div>
+
+<div id="drawer" aria-hidden="true">
+  <div class="sheet">
+    <div class="sheet-head">
+      <div>
+        <div class="kicker">Qwen4 · 40 Layer · qwen4exp</div>
+        <h2 id="sheetTitle">Layer-Stack</h2>
+      </div>
+      <div class="sheet-tabs">
+        <button class="sheet-tab" data-tab="stack">Layer-Stack</button>
+        <button class="sheet-tab" data-tab="sizes">Größen &amp; Ops</button>
+        <button id="drawerClose" title="Schließen">×</button>
+      </div>
+    </div>
+    <div class="sheet-body" id="drawerBody"></div>
+  </div>
+</div>
+
+<div id="tooltip"></div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+// ------------------------------------------------------------------ config ---
+// Hyperparameter aus qwen4exp (src_qwen4/00_base/q4.h, q4_forward.c,
+// q4_gdn.c, q4_attn.c, q4_moe.c, q4_hc.c, q4_ple.c, docs/qwen4exp-arch.md).
+const CFG = {
+  nLayer: 40,
+  hidden: 2048,
+  hc: 4,
+  hcRank: 256,
+  vocab: 248320,
+  gdnLayers: 30,
+  saLayers: 10,
+  interval: 4,
+  gdnQKHeads: 16,
+  gdnVHeads: 32,
+  gdnHeadDim: 128,
+  gdnConv: 4,
+  saQHeads: 16,
+  saKVHeads: 2,
+  saHeadDim: 256,
+  ropeDim: 64,
+  idxHeads: 4,
+  idxHeadDim: 128,
+  idxTopK: 2048,
+  idxBlock: 4,
+  experts: 256,
+  topK: 8,
+  expertFF: 512,
+  pleLayer: 1,
+  pleNgram: 3,
+  plePer: 8,
+  pleHeads: 16,
+  pleHeadDim: 128,
+  pleRows: 160003584,
+  rmsEps: 1e-6,
+  eos: 248044,
+};
+
+const ALL = ['gdn', 'sa', 'ple'];
+const GP  = ['gdn', 'ple'];   // GDN-Pfad: 30 GDN-Layer, davon Layer 1 zusätzlich mit PLE
+const SA  = ['sa'];           // Full-Attention-Pfad: 10 Layer
+const PLE = ['ple'];          // PLE-Zweig: nur Layer 1
+
+const C = {
+  act:      0x67e8f9,
+  actDeep:  0x0891b2,
+  weight:   0x94a3b8,
+  hc:       0xfbbf24,
+  gdn:      0x34d399,
+  conv:     0x2dd4bf,
+  state:    0xfbbf24,
+  sa:       0x60a5fa,
+  idx:      0xc084fc,
+  moe:      0xfb923c,
+  route:    0xf472b6,
+  ple:      0xf472b6,
+  out:      0x93c5fd,
+};
+
+const V = (x, y, z = 0) => new THREE.Vector3(x, y, z);
+const hex = (n) => `#${new THREE.Color(n).getHexString()}`;
+
+const nfInt = new Intl.NumberFormat('de-DE');
+const nf1 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
+const nf2 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
+const fmtInt = (n) => nfInt.format(Math.round(n));
+const fmtParams = (n) => {
+  if (n >= 1e9) return `${nf2.format(n / 1e9)} Mrd.`;
+  if (n >= 1e6) return `${nf1.format(n / 1e6)} Mio.`;
+  if (n >= 1e3) return `${nf1.format(n / 1e3)} Tsd.`;
+  return fmtInt(n);
+};
+const fmtBytes = (bytes) => {
+  if (bytes >= 1024 ** 3) return `${nf2.format(bytes / 1024 ** 3)} GiB`;
+  if (bytes >= 1024 ** 2) return `${nf2.format(bytes / 1024 ** 2)} MiB`;
+  if (bytes >= 1024) {
+    const k = bytes / 1024;
+    return `${k >= 10 ? nf1.format(k) : nf2.format(k)} KiB`;
+  }
+  return `${fmtInt(bytes)} B`;
+};
+const fmtMacs = (n) => {
+  if (!n) return '0';
+  if (n >= 1e9) return `${nf2.format(n / 1e9)} Mrd.`;
+  if (n >= 1e6) return `${nf1.format(n / 1e6)} Mio.`;
+  if (n >= 1e3) return `${nf1.format(n / 1e3)} Tsd.`;
+  return fmtInt(n);
+};
+const fmtFlops = (macs) => {
+  const f = macs * 2;
+  if (!f) return '0';
+  if (f >= 1e9) return `${nf2.format(f / 1e9)} GFLOPs`;
+  if (f >= 1e6) return `${nf1.format(f / 1e6)} MFLOPs`;
+  if (f >= 1e3) return `${nf1.format(f / 1e3)} KFLOPs`;
+  return `${fmtInt(f)} FLOPs`;
+};
+const shapeCount = (shape) => shape.reduce((a, b) => a * b, 1);
+function formatShape(shape) {
+  if (!shape) return '';
+  if (shape.length === 1) return `[${shape[0]}]`;
+  return `[${shape.join('×')}]`;
+}
+const num = (v) => (typeof v === 'function' ? v(tokenPos) : v);
+const pct = (x) => `${nf1.format(x * 100)} %`;
+
+// ------------------------------------------------------------------ renderer ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070c);
+scene.fog = new THREE.Fog(0x05070c, 240, 460);
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 1600);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.domElement.style.display = 'block';
+document.getElementById('scene').appendChild(renderer.domElement);
+
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.setSize(innerWidth, innerHeight);
+labelRenderer.domElement.id = 'labels';
+document.body.appendChild(labelRenderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.minDistance = 8;
+controls.maxDistance = 420;
+controls.screenSpacePanning = true;
+
+scene.add(new THREE.HemisphereLight(0x9bd8ff, 0x020617, 1.25));
+const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+keyLight.position.set(-40, 60, 70);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0x60a5fa, 1.1);
+rimLight.position.set(70, -30, -60);
+scene.add(rimLight);
+const warmLight = new THREE.DirectionalLight(0xfbbf24, 0.65);
+warmLight.position.set(30, -20, 30);
+scene.add(warmLight);
+
+const world = new THREE.Group();
+scene.add(world);
+
+const floor = new THREE.GridHelper(320, 64, 0x1e293b, 0x0b1220);
+floor.position.set(70, -80, 0);
+floor.material.transparent = true;
+floor.material.opacity = 0.18;
+floor.material.depthWrite = false;
+world.add(floor);
+
+// ------------------------------------------------------------------ state ---
+const nodes = new Map();
+const pickables = [];
+const weightLabelObjects = [];
+const edges = [];
+const weightLinks = [];
+const lanes = [];
+const tmpWorld = new THREE.Vector3();
+
+let hoverKey = null;
+let selectedKey = null;
+let currentMode = 'gdn';
+let currentView = 'overview';
+let tokenPos = 3072;
+let drawerTab = null;
+
+// --------------------------------------------------------------- geometry ---
+function activationDims(shape, streams = 1) {
+  const n = shapeCount(shape);
+  let w = Math.min(5.6, Math.max(0.26, 3.0 * Math.sqrt(n / 2048)));
+  let h = shape.length >= 2 ? Math.min(0.72, 0.18 + 0.16 * Math.sqrt(Math.max(1, shape[0]) / 4)) : 0.15;
+  let d = 0.16;
+  if (streams > 1) {
+    h = 0.16;
+    d = Math.max(streams * 0.10 + (streams - 1) * 0.03, 0.40);
+  }
+  return [w, h, d];
+}
+
+function weightDims(shape) {
+  if (shape.length === 1) {
+    const n = shape[0];
+    return [Math.min(1.55, Math.max(0.48, 0.48 + Math.log10(n) * 0.26)), 0.38, 0.07];
+  }
+  let r = shape[0];
+  let c = shape[shape.length - 1];
+  if (shape.length === 3) {
+    r = shape[1];
+    c = shape[2];
+  }
+  const ratio = c / Math.max(1, r);
+  const k = 1.32;
+  if (ratio > 4) return [1.55 * k, 0.42 * k, 0.07];
+  if (ratio > 1.7) return [1.28 * k, 0.58 * k, 0.07];
+  if (ratio < 0.25) return [0.52 * k, 1.48 * k, 0.07];
+  if (ratio < 0.60) return [0.72 * k, 1.18 * k, 0.07];
+  return [1.02 * k, 0.92 * k, 0.07];
+}
+
+function makeLabel(html, className, parent, position, extra = {}) {
+  const el = document.createElement('div');
+  el.className = className;
+  el.innerHTML = html;
+  Object.assign(el.style, extra);
+  const obj = new CSS2DObject(el);
+  obj.position.copy(position);
+  if (parent) parent.add(obj);
+  else world.add(obj);
+  return { el, obj };
+}
+
+function registerPickable(mesh, key) {
+  mesh.userData.nodeKey = key;
+  pickables.push(mesh);
+}
+
+function setHover(key) {
+  if (hoverKey === key) return;
+  hoverKey = key;
+  refreshHighlights();
+}
+
+function selectKey(key) {
+  selectedKey = key;
+  refreshHighlights();
+  const node = nodes.get(key);
+  if (node) showInfo(node);
+}
+
+function refreshHighlights() {
+  for (const [key, node] of nodes) {
+    const hot = key === selectedKey ? 2 : key === hoverKey ? 1 : 0;
+    for (const m of node.materials) {
+      const base = m.userData.baseEmissiveIntensity ?? 0.15;
+      m.emissiveIntensity = base + (hot === 2 ? 0.36 : hot === 1 ? 0.20 : 0);
+    }
+    if (node.type === 'activation') {
+      const show = node.group.visible && (currentView !== 'overview' || node.data.major || hot > 0);
+      node.labelObj.el.innerHTML = (currentView === 'overview' || hot > 0)
+        ? node.labelObj.fullHtml : node.labelObj.shortHtml;
+      node.labelObj.obj.visible = Boolean(show);
+    } else if (node.type === 'operation') {
+      const show = node.group.visible && (currentView !== 'overview' || node.data.major || hot > 0);
+      node.labelObj.obj.visible = Boolean(show);
+      node.labelObj.el.classList.toggle('show-io', hot > 0);
+      node.labelObj.el.classList.toggle('quiet', currentView === 'overview' && hot === 0);
+    } else if (node.type === 'state') {
+      node.labelObj.obj.visible = node.group.visible;
+      node.labelObj.el.innerHTML = (currentView === 'overview' && hot === 0)
+        ? node.labelObj.shortHtml : node.labelObj.fullHtml;
+      node.statusObj.obj.visible = node.group.visible && hot > 0;
+    }
+  }
+  for (const w of weightLabelObjects) {
+    const node = nodes.get(w.key);
+    const hot = w.key === selectedKey || w.key === hoverKey;
+    const op = node?.data?.op ? nodes.get(node.data.op) : null;
+    w.obj.visible = Boolean(node?.group.visible && op?.group.visible &&
+      (currentView !== 'overview' || hot));
+    if (w.obj.visible) {
+      const full = currentView === 'overview' || hot;
+      const html = full ? w.fullHtml : w.shortHtml;
+      if (w.el._q4html !== html) { w.el.innerHTML = html; w.el._q4html = html; }
+    }
+  }
+}
+
+function nodeData(node) {
+  const base = node.data;
+  if (!base.dynamic) return base;
+  return { ...base, ...base.dynamic(tokenPos) };
+}
+
+// -------------------------------------------------------------- activations ---
+function addActivation(key, shape, pos, opts = {}) {
+  const {
+    label,
+    color = C.act,
+    detail = '',
+    streams = 1,
+    shapeLabel = null,
+    hub = false,
+    major = false,
+    modes = ALL,
+    short = '',
+    labelSide = 1,
+    labelY = 0,
+  } = opts;
+
+  const [w, h, d] = activationDims(shape, streams);
+  const group = new THREE.Group();
+  group.position.copy(pos);
+  world.add(group);
+
+  const mat = new THREE.MeshStandardMaterial({
+    color, emissive: color, emissiveIntensity: 0.24,
+    metalness: 0.22, roughness: 0.34, transparent: true, opacity: 0.94,
+  });
+  mat.userData.baseEmissiveIntensity = 0.24;
+
+  if (streams > 1) {
+    const gap = 0.035;
+    const dh = (d - gap * (streams - 1)) / streams;
+    for (let i = 0; i < streams; i++) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, dh), mat);
+      m.position.z = -d / 2 + dh / 2 + i * (dh + gap);
+      group.add(m);
+      registerPickable(m, key);
+    }
+  } else {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    group.add(m);
+    registerPickable(m, key);
+  }
+
+  const outline = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)),
+    new THREE.LineBasicMaterial({ color: 0xd9fbff, transparent: true, opacity: 0.20, depthWrite: false })
+  );
+  group.add(outline);
+
+  const count = shapeCount(shape);
+  const bytes = count * 4;
+  const shapeOnly = shapeLabel || formatShape(shape);
+  const glyph = `<span style="color:${hex(color)}">▣</span>`;
+  const fullHtml = `${glyph} ${label} <b>${shapeOnly}</b> <span class="bytes">· ${fmtBytes(bytes)}</span>`;
+  const autoShort = short || String(label).split(/[\s(]/)[0];
+  const shortHtml = `${glyph} ${autoShort}`;
+  const labelObj = makeLabel(fullHtml, 'act-label', group,
+    V(0, (labelSide > 0 ? h / 2 + 0.32 : -(h / 2 + 0.30)) + (labelSide > 0 ? labelY : -labelY), 0));
+  labelObj.fullHtml = fullHtml;
+  labelObj.shortHtml = shortHtml;
+  labelObj.obj.visible = major;
+
+  const node = {
+    key, type: 'activation', pos: pos.clone(), group, materials: [mat], labelObj, modes: [...modes],
+    data: {
+      type: 'activation', kind: 'Aktivierung', title: label,
+      shape: shapeOnly, count, bytesF32: bytes,
+      shapeText: `${shapeOnly} · ${fmtInt(count)} f32-Werte · ${fmtBytes(bytes)}`,
+      detail: detail || 'Aktivierung: f32-Vektor bzw. -Tensor, der von einer Operation erzeugt und von der nächsten gelesen wird.',
+      modes: [...modes], hub, major,
+      metrics: [
+        ['Werte', `${fmtInt(count)} · f32`],
+        ['Größe', `${fmtBytes(bytes)} (${fmtInt(bytes)} Byte)`],
+        ['Layout', shapeOnly],
+      ],
+    },
+  };
+  nodes.set(key, node);
+  return node;
+}
+
+// ---------------------------------------------------------------- weights ---
+function addWeight(key, shape, pos, opts = {}) {
+  const {
+    label, op, color = C.weight, detail = '', shapeLabel = null,
+    modes = ALL, storage = 'dicht · GGUF Q4_K/Q6_K/BF16 gemischt (alle dense zus. 2,413 GB)',
+    readNote = '', activeFrac = 1, tag = '', short = '',
+  } = opts;
+
+  const [w, h, d] = weightDims(shape);
+  const plate = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({
+      color, emissive: color, emissiveIntensity: 0.065,
+      metalness: 0.72, roughness: 0.30, transparent: true, opacity: 0.90,
+    })
+  );
+  plate.position.copy(pos);
+  plate.material.userData.baseEmissiveIntensity = 0.035;
+  world.add(plate);
+  registerPickable(plate, key);
+
+  const gridPts = [];
+  const gx = 6, gy = 4, zz = d / 2 + 0.003, hw = w / 2, hh = h / 2;
+  for (let i = 1; i < gx; i++) {
+    const x = -hw + (i * w) / gx;
+    gridPts.push(V(x, -hh, zz), V(x, hh, zz));
+  }
+  for (let j = 1; j < gy; j++) {
+    const y = -hh + (j * h) / gy;
+    gridPts.push(V(-hw, y, zz), V(hw, y, zz));
+  }
+  const grid = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(gridPts),
+    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false })
+  );
+  plate.add(grid);
+
+  const outline = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)),
+    new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.30, depthWrite: false })
+  );
+  plate.add(outline);
+
+  const count = shapeCount(shape);
+  const bytesF32 = count * 4;
+  const shapeOnly = shapeLabel || formatShape(shape);
+  const glyph = `<span style="color:#cbd5e1">▦</span>`;
+  const fullHtml = `${glyph} ${tag ? tag + ' ' : ''}${label} <b>${shapeOnly}</b>` +
+    `<span class="bytes">${fmtParams(count)} P · ${fmtBytes(bytesF32)} f32</span>`;
+  const shortHtml = `${glyph} ${short || `${tag ? tag + ' ' : ''}${label}`}`;
+  const labelObj = makeLabel(fullHtml, 'weight-label', plate, V(0, -h / 2 - 0.22, 0));
+  weightLabelObjects.push({ obj: labelObj.obj, el: labelObj.el, key, fullHtml, shortHtml });
+
+  const node = {
+    key, type: 'weight', pos: pos.clone(), group: plate, materials: [plate.material], labelObj, modes: [...modes],
+    data: {
+      type: 'weight', kind: 'Gewicht', title: `${tag ? tag + ' ' : ''}${label}`,
+      shape: shapeOnly, shapeText: `${shapeOnly} · ${fmtInt(count)} Parameter · ${fmtBytes(bytesF32)} f32-äquivalent`,
+      op: op || null, modes: [...modes], storage, readNote, params: count, bytesF32, activeFrac,
+      detail: detail || 'Statischer Parameter. Die Platte ist kein Aktivierungsvektor; sie wird von der verbundenen Operation gelesen.',
+      metrics: [
+        ['Parameter', `${fmtInt(count)} (${fmtParams(count)})`],
+        ['f32-äquivalent', fmtBytes(bytesF32)],
+        ['Gespeichert', storage],
+        ...(readNote ? [['Pro Token', readNote]] : []),
+      ],
+    },
+  };
+  nodes.set(key, node);
+
+  if (op && nodes.has(op)) {
+    const target = nodes.get(op);
+    const curve = new THREE.LineCurve3(pos.clone(), target.pos.clone());
+    const pts = curve.getPoints(18);
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineDashedMaterial({
+        color: 0x94a3b8, transparent: true, opacity: 0.36,
+        dashSize: 0.16, gapSize: 0.10, depthWrite: false,
+      })
+    );
+    line.computeLineDistances();
+    world.add(line);
+    weightLinks.push({ line, weightKey: key, op });
+  }
+  return node;
+}
+
+// -------------------------------------------------------------- operations ---
+function addOperation(key, pos, opts = {}) {
+  const {
+    title, io = '', color = C.act, radius = 0.58, detail = '', formula = '',
+    modes = ALL, macs = 0, elementwise = '', major = false, tag = '',
+  } = opts;
+
+  const sphere = new THREE.Mesh(
+    new THREE.SphereGeometry(radius, 30, 18),
+    new THREE.MeshStandardMaterial({
+      color, emissive: color, emissiveIntensity: 0.28,
+      metalness: 0.45, roughness: 0.26, transparent: true, opacity: 0.96,
+    })
+  );
+  sphere.position.copy(pos);
+  sphere.material.userData.baseEmissiveIntensity = 0.28;
+  world.add(sphere);
+  registerPickable(sphere, key);
+
+  const glow = new THREE.Mesh(
+    new THREE.SphereGeometry(radius * 1.13, 24, 14),
+    new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.055, depthWrite: false, blending: THREE.AdditiveBlending,
+    })
+  );
+  sphere.add(glow);
+
+  const labelEl = document.createElement('div');
+  labelEl.className = 'op-label';
+  labelEl.style.borderLeftColor = hex(color);
+  labelEl.innerHTML =
+    `<span class="op-title">● ${tag ? tag + ' ' : ''}${title}</span>` +
+    `<span class="op-io">${io}</span>`;
+  const labelObj = new CSS2DObject(labelEl);
+  labelObj.position.set(0, radius + 0.40, 0);
+  sphere.add(labelObj);
+
+  const node = {
+    key, type: 'operation', pos: pos.clone(), group: sphere, materials: [sphere.material], labelObj: { el: labelEl, obj: labelObj }, modes: [...modes],
+    data: {
+      type: 'operation', kind: 'Operation', title: `${tag ? tag + ' ' : ''}${title}`,
+      shapeText: io, io, formula, macs, elementwise, modes: [...modes], major, color,
+      detail: detail || 'Eine Operation: Sie liest die eingehenden Aktivierungen und Gewichte und schreibt die Ausgabe.',
+    },
+  };
+  nodes.set(key, node);
+  return node;
+}
+
+// ------------------------------------------------------------------- edges ---
+function addEdge(from, to, shape, opts = {}) {
+  const a = nodes.get(from);
+  const b = nodes.get(to);
+  if (!a || !b) {
+    console.warn('edge missing endpoint', from, to);
+    return;
+  }
+  const via = opts.via ? nodes.get(opts.via) : null;
+  const p0 = a.pos.clone();
+  const p1 = b.pos.clone();
+  let mid = via ? via.pos.clone() : p0.clone().lerp(p1, 0.5);
+  if (opts.bendY) mid.y += opts.bendY;
+  if (opts.bendZ) mid.z += opts.bendZ;
+
+  let curve;
+  if (via || opts.bendY || opts.bendZ) {
+    curve = new THREE.CatmullRomCurve3([p0, mid, p1]);
+  } else {
+    curve = new THREE.LineCurve3(p0, p1);
+  }
+
+  const isState = opts.state === true;
+  const color = opts.color ?? (isState ? C.state : C.act);
+  const opacity = opts.opacity ?? (isState ? 0.50 : 0.46);
+
+  const tube = new THREE.Mesh(
+    new THREE.TubeGeometry(curve, 36, opts.width ?? 0.022, 5, false),
+    new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending,
+    })
+  );
+  world.add(tube);
+
+  const bytes = opts.bytes ?? (shape ? shapeCount(shape) * 4 : null);
+  const shapeOnly = opts.shapeLabel || (shape ? formatShape(shape) : '');
+  const labelText = opts.noLabel ? '' :
+    `${shapeOnly}${!opts.noBytes && bytes != null ? ` <span class="bytes">· ${fmtBytes(bytes)}</span>` : ''}`;
+  const t = opts.labelT ?? (via ? 0.34 : 0.50);
+  const lp = curve.getPoint(t);
+  lp.y += opts.labelY ?? -0.24;
+  if (opts.labelZ) lp.z += opts.labelZ;
+
+  const labelObj = makeLabel(labelText, `edge-label${isState ? ' state' : ''}`, null, lp);
+  labelObj.el.title = `${from} → ${to}: ${shapeOnly}`;
+  const edge = { tube, labelObj, from, to, via: opts.via || null, modes: [...(opts.modes || ALL)] };
+  edges.push(edge);
+  return curve;
+}
+
+// --------------------------------------------------------- persistent states ---
+function addGridState(key, pos, opts) {
+  const {
+    rows, cols, modes, color = C.state, label, shapeLabel, wide = 0.24, tall = 0.10, gap = 0.06,
+    cellShape = null, status = '', dataFn, detail = '', shortLabel = '',
+  } = opts;
+  const group = new THREE.Group();
+  group.position.copy(pos);
+  world.add(group);
+
+  const cells = [];
+  const bw = cellShape ? cellShape[0] : wide;
+  const bh = cellShape ? cellShape[1] : tall;
+  const totalW = cols * bw + (cols - 1) * gap;
+  const totalH = rows * bh + (rows - 1) * gap;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color, emissive: color, emissiveIntensity: 0.14, roughness: 0.5, metalness: 0.2,
+        transparent: true, opacity: 0.90,
+      });
+      mat.userData.baseEmissiveIntensity = 0.14;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, 0.08), mat);
+      m.position.set(-totalW / 2 + bw / 2 + c * (bw + gap), totalH / 2 - bh / 2 - r * (bh + gap), 0);
+      group.add(m);
+      registerPickable(m, key);
+      cells.push(m);
+    }
+  }
+
+  const labelObj = makeLabel(label, 'state-label', group, V(0, totalH / 2 + 0.38, 0));
+  labelObj.fullHtml = label;
+  labelObj.shortHtml = shortLabel || label;
+  const statusObj = makeLabel(status, 'state-status', group, V(0, -totalH / 2 - 0.34, 0));
+
+  const node = {
+    key, type: 'state', pos: pos.clone(), group, materials: cells.map((m) => m.material),
+    labelObj, statusObj, cells, modes: [...modes], data: {
+      type: 'activation', kind: 'Zustand', title: label.replace(/<[^>]+>/g, ''),
+      shape: shapeLabel, modes: [...modes], dynamic: dataFn, detail,
+    },
+  };
+  nodes.set(key, node);
+  return node;
+}
+
+// ------------------------------------------------------------- geometry map ---
+const P = {
+  // Shared spine
+  hIn: V(0, 0, 0),
+  pleAdd: V(7, 6, 0),
+  hcPreA: V(8, 0, 0),
+  xnA: V(16, 0, 0),
+  injA: V(11.5, 4.2, 0),
+  projAttn: V(124, 7, 0),
+  hcCombA: V(132, 0, 0),
+  hMid: V(141, 0, 0),
+  hcPreF: V(141, -44, 0),
+  xnF: V(132, -44, 0),
+  injF: V(136, -39.8, 0),
+  hcCombF: V(72, -48, 0),
+  hOut: V(59.5, -52, 0),
+
+  // Gated DeltaNet branch (30 Layer; 3 von je 4)
+  gdnProj: V(24, 18, 0),
+  gqk: V(34, 28, 0),
+  gv: V(34, 21, 0),
+  gz: V(34, 8, 0),
+  ga: V(34, 1.5, 0),
+  gb: V(34, -3.5, 0),
+  gdnConv: V(45, 25, 0),
+  convHist: V(45, 34.2, 0),
+  qkC: V(55, 29, 0),
+  vC: V(55, 21, 0),
+  qkNorm: V(64, 29, 0),
+  qN: V(72, 31, 0),
+  kN: V(72, 25, 0),
+  gdnRecur: V(81, 23, 0),
+  stateS: V(81, 37.2, 0),
+  gout: V(90, 23, 0),
+  gdnGateNorm: V(98, 18, 0),
+  ggn: V(106, 18, 0),
+  gdnOut: V(114, 16, 0),
+
+  // Block-sparse attention + lightning indexer (10 Layer; jeder 4.)
+  saProj: V(25, 20, 0),
+  qGate: V(35, 29, 0),
+  kRaw: V(35, 22, 0),
+  vRaw: V(35, 16, 0),
+  idxQRaw: V(35, 10, 0),
+  idxKRaw: V(35, 4, 0),
+  splitQG: V(44, 30, 0),
+  q: V(53, 32, 0),
+  saGate: V(53, 25, 0),
+  qNormRope: V(62, 32, 0),
+  qR: V(71, 32, 0),
+  kNormRope: V(54, 18, 0),
+  kR: V(63, 18, 0),
+  saKV: V(73, 16, 0),
+  idxQNormRope: V(53, 9, 0),
+  idxQR: V(62, 9, 0),
+  idxKCache: V(45, 4, 0),
+  idxPool: V(55, 3, 0),
+  blockKeys: V(64, 3, 0),
+  idxScore: V(80, 5.5, 0),
+  blockScores: V(88, 2, 0),
+  topK: V(96, 5, 0),
+  selTok: V(105, 5, 0),
+  saAttn: V(91, 25, 0),
+  attnRaw: V(99, 25, 0),
+  outGate: V(108, 22, 0),
+  attnGated: V(116, 20, 0),
+  saOut: V(116, 13, 0),
+
+  // PLE branch (nur Layer 1)
+  pleHash: V(10, 40, 0),
+  pleEmb: V(22, 40, 0),
+  pleProj: V(35, 40, 0),
+  pk: V(46, 44, 0),
+  pv: V(46, 36, 0),
+  pleGate: V(58, 40, 0),
+  pleG: V(71, 40, 0),
+  pleConv: V(84, 37, 0),
+  pleDelta: V(97, 37, 0),
+
+  // MoE branch (alle 40 Layer)
+  router: V(121, -34, 0),
+  routerLogits: V(112, -34, 0),
+  route: V(102, -34, 0),
+  expIds: V(112, -41, 0),
+  expW: V(94, -42, 0),
+  shared: V(121, -51, 0),
+  sharedOut: V(110, -50, 0),
+  routed: V(121, -62, 0),
+  routedOut: V(110, -60, 0),
+  combine: V(92, -50, 0),
+  moeOut: V(82, -50, 0),
+};
+
+// ---------------------------------------------------- MACs (pro Token) -------
+const MAC = {
+  hcMix: 260 * 8192 + 8192 * 256,
+  hcCombine: 4 * 2048,
+  gdnProj: 4096 * 2048 * 3 + 32 * 2048 * 2,
+  gdnConv: 8192 * 4,
+  gdnRec: 32 * 128 * 128 * 3,
+  gdnOut: 2048 * 4096,
+  saProj: 8192 * 2048 + 512 * 2048 * 3 + 128 * 2048,
+  saOut: 2048 * 4096,
+  router: 256 * 2048,
+  shared: 512 * 2048 * 2 + 2048 * 512 + 2048,
+  routed: 8 * (512 * 2048 * 2 + 2048 * 512),
+  combine: 8 * 2048,
+  pleProj: 8192 * 2048 + 2048 * 2048,
+  pleGate: 4 * 2048,
+  pleConv: 8192 * 4,
+};
+const blockCount = (pos) => Math.ceil((pos + 1) / CFG.idxBlock);
+const budgetBlocks = Math.floor(CFG.idxTopK / CFG.idxBlock);
+const selCount = (pos) => Math.min(pos + 1, CFG.idxTopK);
+const selectedBlocks = (pos) => Math.min(blockCount(pos), budgetBlocks);
+const idxScoreMacs = (pos) => {
+  const nb = blockCount(pos);
+  return nb <= budgetBlocks ? 0 : nb * CFG.idxHeads * CFG.idxHeadDim;
+};
+const saAttnMacs = (pos) => selCount(pos) * CFG.saQHeads * CFG.saHeadDim * 2;
+
+const DENSE_STORE = 'dicht · GGUF Q4_K/Q6_K/BF16 gemischt (alle dense zus. 2,413 GB)';
+const F32_STORE = 'f32 (Norm / Bias)';
+const EXP_GATE_STORE = 'GGUF Q4_K · 6,04 GB alle 40 Layer · ≈151 MB/Layer · ≈0,59 MB/Experte';
+const EXP_DOWN_STORE = 'GGUF-Quelle · 7,424 GB alle 40 Layer · ≈185,6 MB/Layer · ≈0,725 MB/Experte';
+
+// ------------------------------------------------------------- activations ---
+addActivation('hIn', [4, CFG.hidden], P.hIn, {
+  label: 'h = res', streams: 4, hub: true, major: true, color: C.hc, labelSide: -1, labelY: 2.0,
+  detail: 'Vier Residual-Streams mit je 2048 f32-Werten (32 KiB gesamt). Beim Token-Start wird die Token-Embedding-Zeile [2048] in alle vier Streams kopiert. Jeder HC-Mix reduziert sie zu einem 2048-Vektor; HC-Combine schreibt in alle vier zurück.',
+});
+addActivation('pleAdd', [4, CFG.hidden], P.pleAdd, {
+  label: 'res′ nach PLE', streams: 4, color: C.ple, modes: PLE,
+  detail: 'Die vier Residual-Streams nach der PLE-Injektion in Layer 1: res′[i] = res[i] + ple_delta[i] für i = 0..8191. Genau dieses Layout teilen sich die 4×2048-Streams und der 8192-vektorförmige PLE-Delta.',
+});
+addActivation('xnA', [CFG.hidden], P.xnA, {
+  label: 'x̂_attn', hub: true, major: true, color: C.act, labelY: 1.6,
+  detail: 'Der 2048-Vektor aus HC-Mix A. Er ist der gemeinsame Eingang des Token-Mixers: GDN-Projektionen (30 Layer) oder Q/K/V- und Indexer-Projektionen (10 Layer).',
+});
+addActivation('injA', [CFG.hc], P.injA, {
+  label: 'inj_attn', color: C.hc, shapeLabel: '[4]',
+  detail: 'Vier Gate-Werte inj[s] = 2·σ(lo[256+s]/4) aus HC-Mix A. Sie steuern, wie stark der Attention-Ausgang pro Residual-Stream addiert wird.',
+});
+addActivation('projAttn', [CFG.hidden], P.projAttn, {
+  label: 'proj_attn', hub: true, major: true, color: C.act,
+  detail: 'Ausgang des Token-Mixers nach der Ausgabeprojektion: bei GDN W_out·gdn_gated, bei Full Attention W_o·attn_gated. 2048 f32 = 8 KiB.',
+});
+addActivation('hMid', [4, CFG.hidden], P.hMid, {
+  label: 'h_mid', streams: 4, hub: true, major: true, color: C.hc,
+  detail: 'Die vier Residual-Streams nach HC-Combine A. HC-Combine F addiert später den MoE-Ausgang gewichtet hinzu; h_mid geht außerdem als Residual-Bypass direkt in HC-Combine F.',
+});
+addActivation('xnF', [CFG.hidden], P.xnF, {
+  label: 'x̂_ffn', hub: true, major: true, color: C.moe,
+  detail: 'Der 2048-Vektor aus HC-Mix F. Eingang für Router, Shared Expert und die 8 ausgewählten Routed Experts.',
+});
+addActivation('injF', [CFG.hc], P.injF, {
+  label: 'inj_ffn', color: C.hc, shapeLabel: '[4]',
+  detail: 'Vier Gate-Werte aus HC-Mix F für HC-Combine F.',
+});
+addActivation('hOut', [4, CFG.hidden], P.hOut, {
+  label: 'h_out', streams: 4, hub: true, major: true, color: C.hc, labelSide: -1,
+  detail: 'Die vier Residual-Streams nach dem vollständigen Decoder-Layer; Eingang des nächsten Layers. Nach Layer 39 folgt HC-Head-Mix und LM-Head.',
+});
+
+// GDN-Aktivierungen
+addActivation('gqk', [2, CFG.gdnQKHeads, CFG.gdnHeadDim], P.gqk, {
+  label: 'q|k', shapeLabel: '[2×16×128]', color: C.gdn, modes: GP,
+  detail: 'q und k zusammen: 16 Q-Heads × 128 plus 16 K-Heads × 128 = 4096 f32 = 16 KiB. Die 32 Value-Heads (v) teilen sich diese 16 q/k-Heads über qh = h mod 16.',
+});
+addActivation('gv', [CFG.gdnVHeads, CFG.gdnHeadDim], P.gv, {
+  label: 'v', shapeLabel: '[32×128]', color: C.gdn, modes: GP,
+  detail: 'Value-Projektion: 32 Heads × 128 = 4096 f32 = 16 KiB.',
+});
+addActivation('gz', [CFG.gdnVHeads, CFG.gdnHeadDim], P.gz, {
+  label: 'z (Gate)', shapeLabel: '[32×128]', color: C.gdn, modes: GP,
+  detail: 'Gate-Projektion für die Ausgabe-Norm: 32 Heads × 128 = 4096 f32 = 16 KiB. Wird erst nach der Rekurrenz gebraucht.',
+});
+addActivation('ga', [CFG.gdnVHeads], P.ga, {
+  label: 'a (α decay)', color: C.gdn, modes: GP,
+  detail: '32 rohe Decay-Logits (alpha). Zusammen mit dt_bias und A_log ergibt sich der Decay pro Value-Head: decay = exp(A_log[h]·softplus(a[h]+dt_bias[h])).',
+});
+addActivation('gb', [CFG.gdnVHeads], P.gb, {
+  label: 'b (β update)', color: C.gdn, modes: GP,
+  detail: '32 rohe Update-Logits (beta). β = σ(b[h]) skaliert das Delta, das in die Zustandsmatrix S geschrieben wird.',
+});
+addActivation('qkC', [2, CFG.gdnQKHeads, CFG.gdnHeadDim], P.qkC, {
+  label: 'q|k nach Conv', short: 'q|k′', shapeLabel: '[2×16×128]', color: C.conv, modes: GP,
+  detail: 'q und k nach kausaler Depthwise-Conv (Kernel 4) und SiLU: 4096 f32 = 16 KiB.',
+});
+addActivation('vC', [CFG.gdnVHeads, CFG.gdnHeadDim], P.vC, {
+  label: 'v nach Conv', short: 'v′', shapeLabel: '[32×128]', color: C.conv, modes: GP,
+  detail: 'v nach derselben Depthwise-Conv und SiLU: 4096 f32 = 16 KiB.',
+});
+addActivation('qN', [CFG.gdnQKHeads, CFG.gdnHeadDim], P.qN, {
+  label: 'q (L2-normiert)', short: 'q_n', shapeLabel: '[16×128]', color: C.gdn, modes: GP,
+  detail: 'q nach L2-Norm pro Head und Skalierung mit 1/√128: 2048 f32 = 8 KiB.',
+});
+addActivation('kN', [CFG.gdnQKHeads, CFG.gdnHeadDim], P.kN, {
+  label: 'k (L2-normiert)', short: 'k_n', shapeLabel: '[16×128]', color: C.gdn, modes: GP,
+  detail: 'k nach L2-Norm pro Head: 2048 f32 = 8 KiB.',
+});
+addActivation('gout', [CFG.gdnVHeads, CFG.gdnHeadDim], P.gout, {
+  label: 'gdn_out', shapeLabel: '[32×128]', color: C.gdn, modes: GP,
+  detail: 'Ausgabe der DeltaNet-Rekurrenz vor der Ausgabe-Norm: 32 Heads × 128 = 4096 f32 = 16 KiB.',
+});
+addActivation('ggn', [CFG.gdnVHeads, CFG.gdnHeadDim], P.ggn, {
+  label: 'gdn_gated', shapeLabel: '[32×128]', color: C.gdn, modes: GP,
+  detail: 'Ausgabe nach RMSNorm pro Head, gelerntem Gewicht gdn_norm[128] und Sigmoid-Gate z: 4096 f32 = 16 KiB. Eingang der Projektion W_out [2048×4096].',
+});
+
+// Full-Attention-Aktivierungen
+addActivation('qGate', [CFG.saQHeads, 2, CFG.saHeadDim], P.qGate, {
+  label: 'q|gate', shapeLabel: '[16×2×256]', color: C.sa, modes: SA,
+  detail: 'W_q projiziert pro Q-Head 2×256 Werte: erst Query (256), dann Gate (256). Zusammen 8192 f32 = 32 KiB. Der Split passiert direkt danach.',
+});
+addActivation('kRaw', [CFG.saKVHeads, CFG.saHeadDim], P.kRaw, {
+  label: 'k_raw', shapeLabel: '[2×256]', color: C.sa, modes: SA,
+  detail: 'Rohe Key-Projektion: 2 KV-Heads × 256 = 512 f32 = 2 KiB. Wird noch RMS-normiert und rotiert.',
+});
+addActivation('vRaw', [CFG.saKVHeads, CFG.saHeadDim], P.vRaw, {
+  label: 'v', shapeLabel: '[2×256]', color: C.sa, modes: SA,
+  detail: 'Value-Projektion: 2 KV-Heads × 256 = 512 f32 = 2 KiB. Wird unverändert in den KV-Cache geschrieben.',
+});
+addActivation('idxQRaw', [CFG.idxHeads, CFG.idxHeadDim], P.idxQRaw, {
+  label: 'idx_q_raw', shapeLabel: '[4×128]', color: C.idx, modes: SA,
+  detail: 'Rohe Indexer-Query: 4 Heads × 128 = 512 f32 = 2 KiB. Der Indexer hat einen eigenen kleinen Q-Projektionskopf.',
+});
+addActivation('idxKRaw', [CFG.idxHeadDim], P.idxKRaw, {
+  label: 'idx_k', color: C.idx, modes: SA,
+  detail: 'Indexer-Key für den aktuellen Token: 128 f32 = 512 B. Wird roh (ohne Norm/RoPE) für die spätere Block-Poolung gecacht.',
+});
+addActivation('q', [CFG.saQHeads, CFG.saHeadDim], P.q, {
+  label: 'q', shapeLabel: '[16×256]', color: C.sa, modes: SA,
+  detail: 'Query-Teil nach dem Split: 16 Q-Heads × 256 = 4096 f32 = 16 KiB.',
+});
+addActivation('saGate', [CFG.saQHeads, CFG.saHeadDim], P.saGate, {
+  label: 'gate', shapeLabel: '[16×256]', color: C.sa, modes: SA,
+  detail: 'Gate-Teil aus W_q: 16 Q-Heads × 256 = 4096 f32 = 16 KiB. Wird erst nach der gewichteten Value-Summe elementweise mit σ(gate) multipliziert.',
+});
+addActivation('qR', [CFG.saQHeads, CFG.saHeadDim], P.qR, {
+  label: 'q_rope', shapeLabel: '[16×256]', color: C.sa, modes: SA,
+  detail: 'Query nach RMSNorm pro Head (256) und RoPE auf den ersten 64 Kanälen: 4096 f32 = 16 KiB.',
+});
+addActivation('kR', [CFG.saKVHeads, CFG.saHeadDim], P.kR, {
+  label: 'k_rope', shapeLabel: '[2×256]', color: C.sa, modes: SA,
+  detail: 'Key nach RMSNorm pro KV-Head und RoPE auf den ersten 64 Kanälen: 512 f32 = 2 KiB. Geht in den KV-Cache.',
+});
+addActivation('idxQR', [CFG.idxHeads, CFG.idxHeadDim], P.idxQR, {
+  label: 'idx_q_n', shapeLabel: '[4×128]', color: C.idx, modes: SA,
+  detail: 'Indexer-Query nach RMSNorm pro Head (128) und RoPE auf den ersten 64 Kanälen: 512 f32 = 2 KiB.',
+});
+addActivation('blockScores', [Math.ceil(3073 / CFG.idxBlock)], P.blockScores, {
+  label: 'block_scores', shapeLabel: '[nb]', color: C.idx, modes: SA,
+  detail: 'Ein Score pro 4-Token-Block: nb = ⌈(pos+1)/4⌉. Bei pos=3072 sind das 769 Blöcke = 3,0 KiB; bei langem Kontext wächst der Vektor linear (bis 262.144 Blöcke bei 1M Kontext).',
+});
+addActivation('selTok', [CFG.idxTopK], P.selTok, {
+  label: 'sel_tokens', shapeLabel: '[≤2048]', color: C.idx, modes: SA,
+  detail: 'Aufsteigend sortierte Token-Positionen aus den Top-512-Blöcken: höchstens 2048 int32 = 8 KiB (tatsächlich nsel = min(pos+1, 2048)). Nur diese Zeilen liest die Attention aus dem KV-Cache.',
+});
+addActivation('attnRaw', [CFG.saQHeads, CFG.saHeadDim], P.attnRaw, {
+  label: 'attn_raw', shapeLabel: '[16×256]', color: C.sa, modes: SA, labelSide: -1,
+  detail: 'Gewichtete Value-Summe pro Q-Head vor dem Ausgangsgate: 4096 f32 = 16 KiB.',
+});
+addActivation('attnGated', [CFG.saQHeads, CFG.saHeadDim], P.attnGated, {
+  label: 'attn_gated', shapeLabel: '[16×256]', color: C.sa, modes: SA,
+  detail: 'Attention-Ausgabe nach elementweisem Gate σ(gate): 4096 f32 = 16 KiB. Wird von W_o [2048×4096] auf 2048 projiziert.',
+});
+
+// PLE-Aktivierungen
+addActivation('pleEmb', [CFG.pleHeads, CFG.pleHeadDim], P.pleEmb, {
+  label: 'ple_emb', shapeLabel: '[16×128]', color: C.ple, modes: PLE,
+  detail: '16 nachgeschlagene Tabellenzeilen: 8 für Bigramme (n=2) und 8 für Trigramme (n=3), je 128 f32 = 2048 f32 = 8 KiB. Aus 160.003.584 Tabellenzeilen werden pro Token nur diese 16 gelesen.',
+});
+addActivation('pk', [4, CFG.hidden], P.pk, {
+  label: 'pk (Key)', shapeLabel: '[4×2048]', color: C.ple, modes: PLE,
+  detail: 'PLE-Schlüssel: W_key [8192×2048] projiziert ple_emb [2048] auf 4×2048 = 8192 f32 = 32 KiB, einen 2048-Vektor pro Residual-Stream.',
+});
+addActivation('pv', [CFG.hidden], P.pv, {
+  label: 'pv (Value)', color: C.ple, modes: PLE,
+  detail: 'PLE-Value: W_value [2048×2048] projiziert ple_emb [2048] auf 2048 f32 = 8 KiB. Derselbe Value-Vektor wird für alle vier Residual-Streams mit jeweils eigenem Gate skaliert.',
+});
+addActivation('pleG', [4, CFG.hidden], P.pleG, {
+  label: 'ple_g', shapeLabel: '[4×2048]', color: C.ple, modes: PLE,
+  detail: 'Gegateter PLE-Wert: ple_g_s = g_s · pv mit g_s = σ(sign(d_s)·√|d_s|) und d_s = ⟨RMSNorm(pk_s), RMSNorm(res_s)⟩/√2048. 8192 f32 = 32 KiB.',
+});
+addActivation('pleDelta', [4, CFG.hidden], P.pleDelta, {
+  label: 'Δ_PLE', shapeLabel: '[4×2048]', color: C.ple, modes: PLE,
+  detail: 'PLE-Injektion: Δ = ple_g + SiLU(Conv1d(RMSNorm(ple_g))). 4×2048 = 8192 f32 = 32 KiB. Wird vor HC-Mix A auf die vier Residual-Streams addiert.',
+});
+
+// MoE-Aktivierungen
+addActivation('routerLogits', [CFG.experts], P.routerLogits, {
+  label: 'router_logits', color: C.route, labelSide: -1,
+  detail: '256 Roh-Scores, einer pro Experte: 256 f32 = 1 KiB.',
+});
+addActivation('expIds', [CFG.topK], P.expIds, {
+  label: 'expert_ids', color: C.route, shapeLabel: '[8]',
+  detail: 'Die IDs der 8 Experten mit den größten Softmax-Gewichten (Top-8 aus 256).',
+});
+addActivation('expW', [CFG.topK], P.expW, {
+  label: 'expert_weights', color: C.route, shapeLabel: '[8]',
+  detail: 'Die 8 Top-8-Softmax-Gewichte, renormiert auf Summe 1. Sie gewichten die Ausgaben der 8 Routed Experts in der Combine-Summe.',
+});
+addActivation('sharedOut', [CFG.hidden], P.sharedOut, {
+  label: 'shared_out', color: C.moe, labelSide: -1,
+  detail: 'Ausgabe des immer aktiven Shared Experts (SwiGLU, Intermediär 512) nach dem Skalar-Gate σ(⟨x̂_ffn, w_shexp_gate⟩). 2048 f32 = 8 KiB.',
+});
+addActivation('routedOut', [CFG.topK, CFG.hidden], P.routedOut, {
+  label: 'routed_out', shapeLabel: '[8×2048]', color: C.moe,
+  detail: 'Ausgaben der 8 ausgewählten Routed Experts, je 2048 f32: 16.384 f32 = 64 KiB.',
+});
+addActivation('moeOut', [CFG.hidden], P.moeOut, {
+  label: 'moe_out', color: C.moe, labelSide: -1,
+  detail: 'FFN-Ausgabe: shared_out + Σ_{i=0..7} w_i · routed_out[i]. 2048 f32 = 8 KiB. Wird von HC-Combine F in die vier Residual-Streams geschrieben.',
+});
+
+// ------------------------------------------------------------------ states ---
+addGridState('stateS', P.stateS, {
+  rows: 4, cols: 8, modes: GP, color: C.state, wide: 0.34, tall: 0.15, gap: 0.07,
+  label: '<span style="color:#fcd34d">▣</span> GDN-State <b>S</b> <b>[32×128×128]</b>',
+  shortLabel: '<span style="color:#fcd34d">▣</span> S <b>[32×128×128]</b> <b>· 2 MiB</b>',
+  shapeLabel: '[32×128×128]',
+  status: '32 Köpfe · 2 MiB f32',
+  detail: 'Persistenter DeltaNet-Zustand: 32 Value-Heads × 128×128 f32 = 524.288 Werte = 2 MiB pro GDN-Layer. Über 30 GDN-Layer: 60 MiB. Wächst nicht mit der Kontextlänge.',
+  dataFn: (pos) => ({
+    shapeText: '[32×128×128] · 524.288 f32 · 2 MiB',
+    metrics: [
+      ['Werte', '524.288 · f32'],
+      ['Größe', '2 MiB pro GDN-Layer'],
+      ['Alle 30 GDN-Layer', '60 MiB (konstant, unabhängig von pos)'],
+      ['Update', `pos ${fmtInt(pos)}: S ← decay·S + delta·k^T`],
+    ],
+    detail: 'Persistenter DeltaNet-Zustand: 32 Value-Heads × 128×128 f32 = 524.288 Werte = 2 MiB pro GDN-Layer. Über 30 GDN-Layer: 60 MiB. Wächst nicht mit der Kontextlänge.',
+  }),
+});
+
+addGridState('convHist', P.convHist, {
+  rows: 1, cols: 4, modes: GP, color: C.conv, once: true, cellShape: [0.58, 0.20], gap: 0.10,
+  label: '<span style="color:#6ee7b7">▣</span> Conv-Historie <b>[4×8192]</b>',
+  shortLabel: '<span style="color:#6ee7b7">▣</span> Conv <b>[4×8192]</b> <b>· 128 KiB</b>',
+  shapeLabel: '[4×8192]',
+  status: '4 Taps · 128 KiB f32',
+  detail: 'Die letzten 4 Token-Vektoren [q|k; v] mit je 8192 f32-Kanälen: 4×8192×4 B = 128 KiB pro GDN-Layer, 30 Layer = 3,75 MiB. Wird pro Token um einen Slot verschoben.',
+  dataFn: (pos) => ({
+    shapeText: '[4×8192] · 32.768 f32 · 128 KiB',
+    metrics: [
+      ['Werte', '32.768 · f32'],
+      ['Größe', '128 KiB pro GDN-Layer'],
+      ['Alle 30 GDN-Layer', '3,75 MiB (konstant)'],
+      ['Fenster', `pos ${fmtInt(pos)} · 4 Tokens Tiefe`],
+    ],
+    detail: 'Die letzten 4 Token-Vektoren [q|k; v] mit je 8192 f32-Kanälen: 4×8192×4 B = 128 KiB pro GDN-Layer, 30 Layer = 3,75 MiB. Wird pro Token um einen Slot verschoben.',
+  }),
+});
+
+addGridState('saKV', P.saKV, {
+  rows: 2, cols: 8, modes: SA, color: C.sa, wide: 0.24, tall: 0.13, gap: 0.06,
+  label: '<span style="color:#93c5fd">▣</span> KV-Cache <b>[ctx×2×256]</b> ×2 (K, V)',
+  shortLabel: '<span style="color:#93c5fd">▣</span> KV-Cache <b>[ctx×2×256]</b> <b>· 4 KiB/Tok</b>',
+  shapeLabel: '[ctx×2×256] je K/V',
+  status: '4 KiB / Token · 10 Layer = 40 KiB/Token',
+  detail: 'K- und V-Cache je Full-Attention-Layer: pro Token 2 KV-Heads × 256 = 512 f32 = 2 KiB für K und 2 KiB für V, zusammen 4 KiB/Token. Über 10 Full-Attention-Layer: 40 KiB/Token; bei 8192 Tokens 320 MiB. Wächst linear mit dem Kontext.',
+  dataFn: (pos) => {
+    const tok = pos + 1;
+    const nsel = selCount(pos);
+    const nbytes = tok * 2 * 512 * 4;
+    return {
+      shapeText: '[ctx×2×256] je K/V · 4 KiB/Token',
+      metrics: [
+        ['Pro Token', '512 f32 K (2 KiB) + 512 f32 V (2 KiB)'],
+        ['Alle 10 SA-Layer', '40 KiB pro Token'],
+        [`Bei pos ${fmtInt(pos)}`, `${fmtBytes(nbytes)} pro Layer · ${fmtBytes(nbytes * 10)} über 10 Layer`],
+        ['Gelesen pro Token', `${fmtInt(nsel)} Tokens × 2 KiB K + 2 KiB V = ${fmtBytes(nsel * 4096)} pro Layer`],
+      ],
+      detail: 'K- und V-Cache je Full-Attention-Layer: pro Token 2 KV-Heads × 256 = 512 f32 = 2 KiB für K und 2 KiB für V. Über 10 Layer 40 KiB/Token. Die Attention liest nur die nsel vom Indexer gewählten Zeilen.',
+    };
+  },
+});
+
+addGridState('idxKCache', P.idxKCache, {
+  rows: 4, cols: 4, modes: SA, color: C.idx, wide: 0.22, tall: 0.12, gap: 0.06,
+  label: '<span style="color:#d8b4fe">▣</span> Indexer-K <b>[ctx×128]</b>',
+  shortLabel: '<span style="color:#d8b4fe">▣</span> Indexer-K <b>[ctx×128]</b> <b>· 512 B/Tok</b>',
+  shapeLabel: '[ctx×128]',
+  status: '512 B / Token',
+  detail: 'Rohe Indexer-Keys aller Tokens: 128 f32 = 512 B pro Token und SA-Layer; über 10 Layer 5 KiB/Token. Die Keys werden pro 4-Token-Block gemittelt, normiert und rotiert.',
+  dataFn: (pos) => {
+    const tok = pos + 1;
+    return {
+      shapeText: '[ctx×128] · 512 B pro Token',
+      metrics: [
+        ['Pro Token', '128 f32 = 512 B'],
+        ['Alle 10 SA-Layer', '5 KiB pro Token'],
+        [`Bei pos ${fmtInt(pos)}`, `${fmtBytes(tok * 512)} pro Layer · ${fmtBytes(tok * 5120)} über 10 Layer`],
+        ['Blöcke', `${fmtInt(blockCount(pos))} × 4-Token-Blöcke`],
+      ],
+      detail: 'Rohe Indexer-Keys aller Tokens: 128 f32 = 512 B pro Token und SA-Layer; über 10 Layer 5 KiB/Token.',
+    };
+  },
+});
+
+addGridState('blockKeys', P.blockKeys, {
+  rows: 4, cols: 8, modes: SA, color: C.idx, wide: 0.17, tall: 0.11, gap: 0.05,
+  label: '<span style="color:#d8b4fe">▣</span> Block-Keys <b>[nb×128]</b>',
+  shortLabel: '<span style="color:#d8b4fe">▣</span> Block-Keys <b>[nb×128]</b> <b>· 128 B/Tok</b>',
+  shapeLabel: '[nb×128]',
+  status: '128 B / Token (Ø)',
+  detail: 'Gepoolte Indexer-Keys: ein 128-f32-Key pro 4-Token-Block, d. h. 512 B pro Block = 128 B pro Token. Geschlossene Blöcke werden einmal berechnet und gecacht.',
+  dataFn: (pos) => {
+    const nb = blockCount(pos);
+    const sb = selectedBlocks(pos);
+    return {
+      shapeText: `[nb×128] · nb = ${fmtInt(nb)} · ${fmtBytes(nb * 512)}`,
+      metrics: [
+        ['Pro Block', '128 f32 = 512 B (4 Tokens)'],
+        ['Pro Token (Ø)', '128 B'],
+        [`Bei pos ${fmtInt(pos)}`, `nb = ${fmtInt(nb)} Blöcke · ${fmtBytes(nb * 512)} pro Layer`],
+        ['Top-k-Auswahl', nb <= budgetBlocks ? `alle ${fmtInt(nb)} Blöcke (≤ 512)` : `${fmtInt(sb)} von ${fmtInt(nb)} Blöcken`],
+      ],
+      detail: 'Gepoolte Indexer-Keys: ein 128-f32-Key pro 4-Token-Block. Geschlossene Blöcke werden einmal berechnet und gecacht; der aktuelle Block wird bei Bedarf direkt aus idxK gemittelt.',
+    };
+  },
+});
+
+// -------------------------------------------------------------- operations ---
+// Gemeinsame Hyper-Connection-Operationen (2× pro Layer)
+addOperation('hcPreA', P.hcPreA, {
+  title: 'HC-Mix A', tag: 'pre', color: C.hc, modes: ALL, macs: MAC.hcMix,
+  io: 'h[4×2048] + W_norm[4×2048] + W_down[260×8192] + W_up[8192×256] → x̂_attn[2048] + inj_attn[4]',
+  formula:
+    'x_s = RMSNorm(h_s, W_norm_s)                  [4×2048]\n' +
+    'lo  = W_down · [x_0; x_1; x_2; x_3]            [260×8192] → [260]\n' +
+    'lo[:256] ← SiLU(lo[:256] / 4)\n' +
+    'inj[s] = 2 · σ(lo[256+s] / 4)                  [4]\n' +
+    'gate = W_up · lo[:256]                         [8192×256] → [4×2048]\n' +
+    'x̂[i] = ¼ · Σ_{s=0..3} x_s[i] · σ(gate_s[i])    [2048]',
+  elementwise: '4× RMSNorm(2048) · 256 SiLU · 8192 σ · 8192 gewichtete Summen',
+  detail: 'Hyper-Connection-Mixer: mischt die vier Residual-Streams über eine Low-Rank-Bottleneck (Rang 256) zu einem 2048-Vektor. Die vier inj-Gates werden für HC-Combine gespeichert; der 4×2048-Gate-Tensor wird sofort konsumiert.',
+});
+addOperation('hcPreF', P.hcPreF, {
+  title: 'HC-Mix F', tag: 'pre', color: C.hc, modes: ALL, macs: MAC.hcMix,
+  io: 'h_mid[4×2048] + W_norm[4×2048] + W_down[260×8192] + W_up[8192×256] → x̂_ffn[2048] + inj_ffn[4]',
+  formula:
+    'x_s = RMSNorm(h_s, W_norm_s)                  [4×2048]\n' +
+    'lo  = W_down · [x_0; x_1; x_2; x_3]            [260×8192] → [260]\n' +
+    'lo[:256] ← SiLU(lo[:256] / 4)\n' +
+    'inj[s] = 2 · σ(lo[256+s] / 4)                  [4]\n' +
+    'gate = W_up · lo[:256]                         [8192×256] → [4×2048]\n' +
+    'x̂[i] = ¼ · Σ_{s=0..3} x_s[i] · σ(gate_s[i])    [2048]',
+  elementwise: '4× RMSNorm(2048) · 256 SiLU · 8192 σ · 8192 gewichtete Summen',
+  detail: 'Derselbe HC-Mix wie vor dem Token-Mixer, nun auf h_mid für die FFN-Hälfte. Erzeugt x̂_ffn und inj_ffn.',
+});
+addOperation('hcCombA', P.hcCombA, {
+  title: 'HC-Combine A', color: C.hc, modes: ALL, macs: MAC.hcCombine,
+  io: 'h[4×2048] + proj_attn[2048] + inj_attn[4] → h_mid[4×2048]',
+  formula:
+    'für s = 0..3:\n' +
+    '  h_mid[s, i] = h[s, i] + inj_attn[s] · proj_attn[i]    (i=0..2047)',
+  elementwise: '8192 FMAs (4×2048)',
+  detail: 'Schreibt die Token-Mixer-Ausgabe (proj_attn) gewichtet in jeden der vier Residual-Streams. Anders als bei Sinkhorn-Hyper-Connections gibt es hier nur vier additive Gates, keine 4×4-Mischmatrix.',
+});
+addOperation('hcCombF', P.hcCombF, {
+  title: 'HC-Combine F', color: C.hc, modes: ALL, macs: MAC.hcCombine,
+  io: 'h_mid[4×2048] + moe_out[2048] + inj_ffn[4] → h_out[4×2048]',
+  formula:
+    'für s = 0..3:\n' +
+    '  h_out[s, i] = h_mid[s, i] + inj_ffn[s] · moe_out[i]    (i=0..2047)',
+  elementwise: '8192 FMAs (4×2048)',
+  detail: 'Schreibt die MoE-Ausgabe (moe_out) gewichtet in die vier Residual-Streams. h_out ist der Eingang des nächsten Decoder-Layers.',
+});
+
+// GDN-Operationen
+addOperation('gdnProj', P.gdnProj, {
+  title: 'GDN-Projektionen', tag: '5× GEMV', color: C.gdn, modes: GP, major: true, macs: MAC.gdnProj,
+  io: 'x̂[2048] × (W_qk[4096×2048], W_v[4096×2048], W_z[4096×2048], W_a[32×2048], W_b[32×2048]) → q|k[4096], v[4096], z[4096], a[32], b[32]',
+  formula:
+    'q|k = W_qk · x̂      [4096] = [q(16×128); k(16×128)]\n' +
+    'v   = W_v  · x̂      [4096] = 32×128\n' +
+    'z   = W_z  · x̂      [4096] = 32×128\n' +
+    'a   = W_a  · x̂      [32]\n' +
+    'b   = W_b  · x̂      [32]',
+  elementwise: '—',
+  detail: 'Fünf Matrix-Vektor-Produkte gebündelt. Im Container liegen W_qk, W_v und W_z zusammen als blk.l.attn_qkv_gate.weight [12288×2048]; W_a und W_b als blk.l.ssm_beta_alpha.weight [64×2048].',
+});
+addOperation('gdnConv', P.gdnConv, {
+  title: 'Conv1d + SiLU', color: C.conv, modes: GP, macs: MAC.gdnConv,
+  io: 'q|k[4096] + v[4096] + conv_hist[4×8192] + W_conv[8192×4] → q|k′[4096] + v′[4096]',
+  formula:
+    'c_t   = [q|k ; v]_t                             [8192 Kanäle]\n' +
+    'hist  ← [c_t ; hist[0..2]]                      [4 Slots]\n' +
+    'y_t   = Σ_{j=0..3} W_conv[t, j] · hist[3−j][t]   (depthwise, 4 Taps)\n' +
+    'y_t   ← SiLU(y_t)                               [8192]',
+  elementwise: '8192 SiLU + 4×8192 Mul/Add für die Taps',
+  detail: 'Kausale Depthwise-Conv1d über die letzten vier Token-Vektoren; jeder der 8192 Kanäle hat eigene 4 Gewichte, es gibt kein Mixing zwischen Kanälen.',
+});
+addOperation('qkNorm', P.qkNorm, {
+  title: 'q/k L2-Norm', color: C.gdn, modes: GP, macs: 0,
+  io: 'q[16×128] + k[16×128] → q_n[16×128] + k_n[16×128]',
+  formula:
+    'nq = Σ_i q_i²      q_i ← q_i · (1/√128) / √(nq + 1e-6)\n' +
+    'nk = Σ_i k_i²      k_i ← k_i / √(nk + 1e-6)\n' +
+    '(je Head, 128 Werte)',
+  elementwise: '32×128 Quadrate + 32 Skalierungen',
+  detail: 'L2-Norm (nicht RMSNorm) auf q und k, jeweils pro Head. q wird zusätzlich mit 1/√128 skaliert; das ist die Skalierung der Delta-Rule.',
+});
+addOperation('gdnRecur', P.gdnRecur, {
+  title: 'DeltaNet-Rekurrenz', tag: 'State-Update', color: C.gdn, modes: GP, major: true, radius: 0.66, macs: MAC.gdnRec,
+  io: 'q_n[16×128] + k_n[16×128] + v′[32×128] + a[32] + b[32] + S[32×128×128] → gdn_out[32×128] + S′[32×128×128]',
+  formula:
+    'für jeden Value-Head h = 0..31  (q/k-Head qh = h mod 16):\n' +
+    '  decay = exp(A_log[h] · softplus(a[h] + dt_bias[h]))\n' +
+    '  β     = σ(b[h])\n' +
+    '  S ← decay · S                                   [128×128]\n' +
+    '  für Zeile i = 0..127:\n' +
+    '    kv    = ⟨S[i,:], k⟩\n' +
+    '    delta = (v[i] − kv) · β\n' +
+    '    S[i,:] ← S[i,:] + delta · k\n' +
+    '    out[i] = ⟨S[i,:], q⟩',
+  elementwise: '32×16.384 = 524.288 Decay-Multiplikationen + 32×128 Deltas',
+  detail: 'Delta-Rule mit einer 128×128-Zustandsmatrix S pro Value-Head. Die 32 Value-Heads teilen sich 16 q/k-Heads über qh = h mod 16. Pro Token wird S komplett gelesen und geschrieben: 2 MiB f32 pro Layer, 30 Layer = 60 MiB.',
+});
+addOperation('gdnGateNorm', P.gdnGateNorm, {
+  title: 'Head-Norm + z-Gate', color: C.gdn, modes: GP, macs: 0,
+  io: 'gdn_out[32×128] + z[32×128] + gdn_norm[128] → gdn_gated[32×128]',
+  formula:
+    'für jeden Head h (128 Werte):\n' +
+    '  inv = 1 / √(mean(out²) + 1e-6)\n' +
+    '  out_i ← out_i · inv · gdn_norm[i] · σ(z_i)',
+  elementwise: '32×(128 Quadrate + 128 σ + 256 Mul)',
+  detail: 'RMSNorm pro Head mit geteiltem Gewicht gdn_norm[128], danach Sigmoid-Gate z. 4096 f32 = 16 KiB.',
+});
+addOperation('gdnOut', P.gdnOut, {
+  title: 'GDN-Ausgabe', tag: 'GEMV', color: C.gdn, modes: GP, macs: MAC.gdnOut,
+  io: 'gdn_gated[4096] × W_out[2048×4096] → proj_attn[2048]',
+  formula: 'proj_attn = W_out · gdn_gated      [2048×4096] · [4096] → [2048]',
+  elementwise: '—',
+  detail: 'Projiziert die 32×128-Head-Ausgabe zurück auf den 2048-Vektor, der von HC-Combine A in die Residual-Streams geschrieben wird.',
+});
+
+// PLE-Operationen (nur Layer 1)
+addOperation('pleHash', P.pleHash, {
+  title: 'PLE n-gram Lookup', color: C.ple, modes: PLE, macs: 0,
+  io: 'Token-Historie (t, t−1, t−2) + per_layer_token_embd[160.003.584×128] → ple_emb[16×128]',
+  formula:
+    'für n = 2, 3 (Bigramm, Trigramm) und h = 0..7:\n' +
+    '  head  = (n−2)·8 + h\n' +
+    '  mixed = XOR_{j=0..n−1} (token_{t−j} · mult[j])\n' +
+    '  row   = ple_off[head] + (mixed mod ple_size[head])\n' +
+    '  ple_emb[head, :] = Tabelle[row, 0..127]',
+  elementwise: '2 Hashes · 16 Zeilen-Lookups à 128 f32 (= 2048 Werte)',
+  detail: 'PLE = per-layer n-gram embedding, nur in Layer 1. Die Tabelle hat 160.003.584 Zeilen × 128 = 20,48 Mrd. Parameter; pro Token werden nur 16 Zeilen (8 Bigramm + 8 Trigramm) gelesen. Ein EOS-Token setzt die Historie zurück.',
+});
+addOperation('pleProj', P.pleProj, {
+  title: 'PLE Key/Value', tag: '2× GEMV', color: C.ple, modes: PLE, macs: MAC.pleProj,
+  io: 'ple_emb[2048] × W_key[8192×2048] + W_value[2048×2048] → pk[4×2048] + pv[2048]',
+  formula:
+    'pk = W_key   · ple_emb      [8192×2048] → [8192] = 4×2048\n' +
+    'pv = W_value · ple_emb      [2048×2048] → [2048]',
+  elementwise: '—',
+  detail: 'Projiziert die 16 Tabellenzeilen (2048 Werte) auf einen Schlüssel pro Residual-Stream (pk, 8192) und einen gemeinsamen Value-Vektor pv (2048).',
+});
+addOperation('pleGate', P.pleGate, {
+  title: 'PLE Similarity-Gate', color: C.ple, modes: PLE, macs: MAC.pleGate,
+  io: 'pk[4×2048] + res[4×2048] + Norm-Gewichte[3×8192] → ple_g[4×2048]',
+  formula:
+    'für jeden Stream s = 0..3:\n' +
+    '  k_s = RMSNorm(pk_s,  ple_norm_key_s)          [2048]\n' +
+    '  q_s = RMSNorm(res_s, ple_norm_query_s)        [2048]\n' +
+    '  d_s = ⟨k_s, q_s⟩ / √2048\n' +
+    '  g_s = σ(sign(d_s) · √|max(|d_s|, 1e-6)|)\n' +
+    '  ple_g_s = g_s · pv                            [2048]',
+  elementwise: '4×(2 RMSNorm + 2048 σ + 2048 Mul) + 8192 Mul',
+  detail: 'Gelernter Ähnlichkeits-Gate zwischen PLE-Schlüssel und aktuellem Residual-Stream. pv wird mit vier verschiedenen Gates auf die vier Streams skaliert: ple_g [4×2048] = 32 KiB.',
+});
+addOperation('pleConv', P.pleConv, {
+  title: 'Norm + Dilated Conv1d', color: C.ple, modes: PLE, macs: MAC.pleConv,
+  io: 'ple_g[4×2048] + ple_norm_conv[8192] + W_conv[8192×4] + Historie[10×8192] → Δ_PLE[4×2048]',
+  formula:
+    'ple_n = RMSNorm(ple_g, ple_norm_conv)           [4×2048]\n' +
+    'hist  ← [ple_n ; hist[0..8]]                     [10 Slots]\n' +
+    'für Kanal i = 0..8191:\n' +
+    '  acc_i = Σ_{j=0..3} W_conv[i,j] · hist[3·j][i]   (Dilatation 3)\n' +
+    '  Δ_i   = ple_g_i + SiLU(acc_i)',
+  elementwise: '8192 SiLU + 8192 Additionen + 4×2048 RMSNorm',
+  detail: 'Dilatierte Depthwise-Conv1d über vier PLE-Zustände im Abstand von 3 Slots (Q4_PLE_HIST = 10). Δ_PLE enthält beide Terme: ple_g + SiLU(Conv(...)).',
+});
+addOperation('pleAdd', P.pleAdd, {
+  title: 'PLE-Injektion', color: C.ple, modes: PLE, macs: 0,
+  io: 'res[4×2048] + Δ_PLE[8192] → res′[4×2048]',
+  formula: 'für i = 0..8191:  res′[i] = res[i] + Δ_PLE[i]',
+  elementwise: '8192 Additionen',
+  detail: 'Addiert Δ_PLE vor HC-Mix A auf die vier Residual-Streams (gleiches Layout 4×2048 = 8192). Danach läuft der GDN-Pfad von Layer 1 unverändert weiter.',
+});
+
+// Block-Sparse-Attention-Operationen
+addOperation('saProj', P.saProj, {
+  title: 'Q/K/V + Indexer-Proj.', tag: '5× GEMV', color: C.sa, modes: SA, major: true, macs: MAC.saProj,
+  io: 'x̂[2048] × (W_q[8192×2048], W_k[512×2048], W_v[512×2048], W_idx_q[512×2048], W_idx_k[128×2048]) → q|gate[8192], k[512], v[512], idx_q[512], idx_k[128]',
+  formula:
+    'q|gate = W_q     · x̂    [8192] = 16 × (q 256 | gate 256)\n' +
+    'k      = W_k     · x̂    [512]  = 2 KV-Heads × 256\n' +
+    'v      = W_v     · x̂    [512]  = 2 KV-Heads × 256\n' +
+    'idx_q  = W_idx_q · x̂    [512]  = 4 Indexer-Heads × 128\n' +
+    'idx_k  = W_idx_k · x̂    [128]',
+  elementwise: '—',
+  detail: 'Fünf GEMVs gebündelt. W_q projiziert pro Q-Head sowohl Query als auch Ausgangs-Gate. Der Indexer hat eigene Q/K-Projektionen (4 Heads × 128).',
+});
+addOperation('splitQG', P.splitQG, {
+  title: 'Split q | gate', color: C.sa, modes: SA, macs: 0,
+  io: 'q|gate[16×2×256] → q[16×256] + gate[16×256]',
+  formula: 'für h = 0..15:  q_h = q|gate[h, 0:256];  gate_h = q|gate[h, 256:512]',
+  elementwise: 'Kopieren / Slicen (keine Arithmetik)',
+  detail: 'Trennt die gebündelte W_q-Ausgabe in Query und Gate. Das Gate wandert direkt zum Ausgangsgate, die Query durchläuft Norm und RoPE.',
+});
+addOperation('qNormRope', P.qNormRope, {
+  title: 'Q-Norm + RoPE', color: C.sa, modes: SA, macs: 0,
+  io: 'q[16×256] + attn_q_norm[256] → q_rope[16×256]',
+  formula:
+    'je Head h:  q_h ← RMSNorm(q_h, attn_q_norm)          [256]\n' +
+    'je Head h, i = 0..31:\n' +
+    '  (q_i, q_{i+32}) ← (q_i·cosθ − q_{i+32}·sinθ,\n' +
+    '                      q_i·sinθ + q_{i+32}·cosθ)\n' +
+    '  θ = pos · 10⁷^(−2i/64)',
+  elementwise: '16×(256 RMSNorm + 32 Rotationen à 4 Mul/2 Add)',
+  detail: 'Per-Head-RMSNorm über alle 256 Kanäle, dann RoPE auf den ersten 64 Kanälen (32 Paare (i, i+32)). Die übrigen 192 Kanäle bleiben NoPE.',
+});
+addOperation('kNormRope', P.kNormRope, {
+  title: 'K-Norm + RoPE', color: C.sa, modes: SA, macs: 0,
+  io: 'k[2×256] + attn_k_norm[256] → k_rope[2×256]',
+  formula:
+    'je KV-Head h:  k_h ← RMSNorm(k_h, attn_k_norm)       [256]\n' +
+    'RoPE auf den ersten 64 von 256 Kanälen (Paare (i, i+32)), θ = pos·10⁷^(−2i/64)',
+  elementwise: '2×(256 RMSNorm + 32 Rotationen)',
+  detail: 'Dieselbe Norm/RoPE wie bei Q, aber nur für die 2 KV-Heads. k_rope wird in den KV-Cache geschrieben.',
+});
+addOperation('idxQNormRope', P.idxQNormRope, {
+  title: 'Indexer-Q Norm + RoPE', color: C.idx, modes: SA, macs: 0,
+  io: 'idx_q_raw[4×128] + idx_q_norm[128] → idx_q_n[4×128]',
+  formula:
+    'je Head h:  idx_q_h ← RMSNorm(idx_q_h, idx_q_norm)   [128]\n' +
+    'RoPE auf den ersten 64 von 128 Kanälen (32 Paare), θ = pos·10⁷^(−2i/64)',
+  elementwise: '4×(128 RMSNorm + 32 Rotationen)',
+  detail: 'Der Indexer rotiert seine Query mit demselben RoPE wie der Hauptpfad; die Block-Keys werden später an ihrer Blockstart-Position 4b rotiert.',
+});
+addOperation('idxPool', P.idxPool, {
+  title: 'Block-Pooling (4 Tokens)', color: C.idx, modes: SA, macs: 0,
+  io: 'idx_k_cache[ctx×128] + idx_k_norm[128] → block_key[128] je 4-Token-Block',
+  formula:
+    'für Block b:  key = mean(idx_k[4b .. 4b+3])        [128]\n' +
+    '              key ← RMSNorm(key, idx_k_norm)\n' +
+    '              key ← RoPE(key, Position 4b)',
+  elementwise: '128 Additionen + 128 Mittelung + RMSNorm + 32 Rotationen pro Block (128 B/Token)',
+  detail: 'Jeder geschlossene 4-Token-Block wird einmal gepoolt, normiert, rotiert und in blockKeys gecacht. Der laufende letzte Block wird bei Bedarf direkt aus idx_k gemittelt.',
+});
+addOperation('idxScore', P.idxScore, {
+  title: 'Indexer-Score', color: C.idx, modes: SA, macs: idxScoreMacs,
+  io: 'idx_q_n[4×128] + block_keys[nb×128] → block_scores[nb]',
+  formula:
+    'für jeden Block b = 0..nb−1:\n' +
+    '  score[b] = (1/√128) · Σ_{h=0..3} ⟨idx_q_n[h], block_key[b]⟩\n' +
+    'nur nötig, wenn nb > top_k/4 = 512 Blöcke; sonst werden alle Blöcke gewählt.',
+  elementwise: 'nb × (4 Dots à 128 + 1 Skalierung)',
+  detail: 'Der Indexer bewertet jeden 4-Token-Block mit der Summe von vier Head-Dots (keine gelernten Head-Gewichte). Bei pos=3072: nb = 769 Blöcke → 769×512 = 393.728 MACs. Bei kurzem Kontext (nb ≤ 512) wird gar nicht gescort.',
+});
+addOperation('topK', P.topK, {
+  title: 'Top-512-Blöcke + Expand', color: C.idx, modes: SA, macs: 0,
+  io: 'block_scores[nb] + aktueller Block → sel_blocks[≤512] → sel_tokens[≤2048] (int32)',
+  formula:
+    'sel_blocks = Top-512 der block_scores (Min-Heap)\n' +
+    'falls Block nb−1 fehlt: ersetze einen Block durch nb−1\n' +
+    'sel_tokens = sortierte Token-Indizes aller Tokens in sel_blocks',
+  elementwise: 'nb−512 Heap-Vergleiche · ≤2048 int32',
+  detail: 'Die Top-k-Auswahl ist blockweise (4 Tokens), nicht tokenweise. Der aktuelle letzte Block wird immer behalten. Die Token-Indizes werden aufsteigend sortiert und als sel_tokens an die Attention gegeben.',
+});
+addOperation('saAttn', P.saAttn, {
+  title: 'Block-Sparse Attention', tag: '16 Q / 2 KV', color: C.sa, modes: SA, major: true, radius: 0.66, macs: saAttnMacs,
+  io: 'q_rope[16×256] + KV-Cache[ctx×2×256] + sel_tokens[≤2048] → attn_raw[16×256]',
+  formula:
+    'group = 16 Q-Heads / 2 KV-Heads = 8 Q-Heads pro KV-Head\n' +
+    'für Head h, kh = ⌊h / 8⌋, i ∈ sel_tokens:\n' +
+    '  s[h,i] = ⟨q_h, K[i, kh]⟩ / √256\n' +
+    '  w[h,i] = softmax_i(s[h,i])\n' +
+    '  attn_raw_h = Σ_i w[h,i] · V[i, kh]',
+  elementwise: `Softmax: 16 × nsel exp/Div · gewichtete Summe: 16 × nsel × 256 FMAs`,
+  detail: 'Block-Sparse Attention: Jedes Q-Head liest nur die K/V-Zeilen der von Top-k gewählten Blöcke (≤ 2048 Tokens) und teilt sich je 8 Q-Heads einen von 2 KV-Heads. Bei pos=3072: nsel=2048 → 2048×16×512 = 16,78 Mio. MACs. Der Aufwand wächst mit nsel, nicht mit dem gesamten Kontext.',
+});
+addOperation('outGate', P.outGate, {
+  title: 'QSA-Ausgangsgate', color: C.sa, modes: SA, macs: 0,
+  io: 'attn_raw[16×256] + gate[16×256] → attn_gated[16×256]',
+  formula: 'attn_gated[h, i] = attn_raw[h, i] · σ(gate[h, i])      (16×256 = 4096)',
+  elementwise: '4096 σ + 4096 Mul',
+  detail: 'Jedes Q-Head hat ein eigenes 256-Kanal-Gate aus W_q. Es multipliziert die gewichtete Value-Summe elementweise, bevor W_o projiziert.',
+});
+addOperation('saOut', P.saOut, {
+  title: 'Attention-Ausgabe', tag: 'GEMV', color: C.sa, modes: SA, macs: MAC.saOut,
+  io: 'attn_gated[4096] × W_o[2048×4096] → proj_attn[2048]',
+  formula: 'proj_attn = W_o · attn_gated      [2048×4096] · [4096] → [2048]',
+  elementwise: '—',
+  detail: 'Projiziert die 16×256-Head-Ausgabe zurück auf 2048; HC-Combine A schreibt das Ergebnis in die vier Residual-Streams.',
+});
+
+// MoE-Operationen (alle 40 Layer)
+addOperation('router', P.router, {
+  title: 'Router-Gate', tag: 'GEMV', color: C.route, modes: ALL, major: true, macs: MAC.router,
+  io: 'x̂_ffn[2048] × W_router[256×2048] → router_logits[256]',
+  formula: 'router_logits = W_router · x̂_ffn      [256×2048] · [2048] → [256]',
+  elementwise: '—',
+  detail: 'Ein Score pro Routed Expert (256). Kein Hash-Routing: die Top-8 werden pro Token und Layer dynamisch aus den Scores gewählt.',
+});
+addOperation('route', P.route, {
+  title: 'Softmax + Top-8', color: C.route, modes: ALL, macs: 0,
+  io: 'router_logits[256] → expert_ids[8] + expert_weights[8] (+ alle 256 Softmax-Gewichte)',
+  formula:
+    'p = softmax(router_logits)                  [256]\n' +
+    'top8 = die 8 größten p[e] → expert_ids\n' +
+    'w_i = p[top8_i] / Σ_{j=0..7} p[top8_j]      (renormiert auf Σ w = 1)',
+  elementwise: '256 exp + 256 Div + Top-8-Auswahl + 8 Div',
+  detail: 'Softmax über alle 256 Experten, dann Top-8 und Renormierung der 8 Gewichte. Die IDs steuern die Expertenauswahl, die Gewichte die Combine-Summe.',
+});
+addOperation('shared', P.shared, {
+  title: 'Shared Expert', tag: 'SwiGLU 512', color: C.moe, modes: ALL, macs: MAC.shared,
+  io: 'x̂_ffn[2048] × (W_gate[512×2048], W_up[512×2048], W_down[2048×512], w_shexp_gate[2048]) → shared_out[2048]',
+  formula:
+    'g = SiLU(W_gate · x̂_ffn) ⊙ (W_up · x̂_ffn)       [512×2048] → [512]\n' +
+    's = W_down · g                                  [2048×512] → [2048]\n' +
+    's ← s · σ(⟨x̂_ffn, w_shexp_gate⟩)                (Skalar-Gate)',
+  elementwise: '512 SiLU·Mul + 2048 σ + 2048 Mul + 2048 Dot',
+  detail: 'Immer aktiver Shared Expert mit SwiGLU (Intermediärgröße 512) und zusätzlichem gelerntem Skalar-Gate w_shexp_gate [2048]. Läuft unabhängig vom Routing.',
+});
+addOperation('routed', P.routed, {
+  title: 'Routed Experts ×8', tag: 'SwiGLU 512', color: C.moe, modes: ALL, major: true, radius: 0.64, macs: MAC.routed,
+  io: 'x̂_ffn[2048] + 8 Experten aus 256 × (W_gate[512×2048], W_up[512×2048], W_down[2048×512]) → routed_out[8×2048]',
+  formula:
+    'für jeden gewählten Experten e (8 Stück):\n' +
+    '  g = SiLU(W_gate[e] · x̂_ffn) ⊙ (W_up[e] · x̂_ffn)    [512]\n' +
+    '  out_e = W_down[e] · g                               [2048×512] → [2048]',
+  elementwise: '8×512 SiLU·Mul',
+  detail: 'Jeder Experte ist ein SwiGLU-FFN mit Intermediärgröße 512. Von 256 Experten werden pro Token nur 8 ausgeführt (3,125 % der Expertengewichte). Die drei Expertentensoren sind [256×512×2048], [256×512×2048] und [256×2048×512].',
+});
+addOperation('combine', P.combine, {
+  title: 'Combine Experts', color: C.moe, modes: ALL, major: true, macs: MAC.combine,
+  io: 'routed_out[8×2048] + expert_weights[8] + shared_out[2048] → moe_out[2048]',
+  formula:
+    'moe_out[j] = shared_out[j] + Σ_{i=0..7} w_i · routed_out[i, j]    (j=0..2047)',
+  elementwise: '16.384 FMAs',
+  detail: 'Gewichtete Summe der 8 Routed Experts plus Shared-Expert-Ausgabe (ungewichtet). Ergebnis ist moe_out [2048].',
+});
+
+// ------------------------------------------------------------------ weights ---
+const W = (x, y, z = -3.2) => V(x, y - 2.9, z);
+
+// Hyper-Connection: 2 Mixer pro Layer + 1 Head-Mixer
+addWeight('w_hc_attn_norm', [CFG.hc, CFG.hidden], W(2, 10), {
+  label: 'hc_attn_norm', op: 'hcPreA', color: C.hc, modes: ALL, shapeLabel: '[4×2048]', storage: F32_STORE,
+  detail: 'Vier RMSNorm-Gewichte, eines pro Residual-Stream (je 2048 f32). 8192 Parameter = 32 KiB f32.',
+});
+addWeight('w_hc_attn_down', [CFG.hcRank + CFG.hc, CFG.hc * CFG.hidden], W(5.5, 10), {
+  label: 'hc_attn_down', op: 'hcPreA', color: C.hc, modes: ALL, shapeLabel: '[260×8192]', storage: DENSE_STORE,
+  detail: 'Down-Projektion des HC-Mix A: 8192 → 260 (256 Rang + 4 inj-Gates). 2.129.920 Parameter = 8,13 MiB f32.',
+});
+addWeight('w_hc_attn_up', [CFG.hc * CFG.hidden, CFG.hcRank], W(9, 10), {
+  label: 'hc_attn_up', op: 'hcPreA', color: C.hc, modes: ALL, shapeLabel: '[8192×256]', storage: DENSE_STORE,
+  detail: 'Up-Projektion des HC-Mix A: 256 → 8192 Gate-Werte (4 Streams × 2048). 2.097.152 Parameter = 8,00 MiB f32.',
+});
+addWeight('w_hc_ffn_norm', [CFG.hc, CFG.hidden], W(135, -42), {
+  label: 'hc_ffn_norm', op: 'hcPreF', color: C.hc, modes: ALL, shapeLabel: '[4×2048]', storage: F32_STORE,
+  detail: 'Vier RMSNorm-Gewichte für HC-Mix F (je 2048 f32). 8192 Parameter = 32 KiB f32.',
+});
+addWeight('w_hc_ffn_down', [CFG.hcRank + CFG.hc, CFG.hc * CFG.hidden], W(138.2, -42), {
+  label: 'hc_ffn_down', op: 'hcPreF', color: C.hc, modes: ALL, shapeLabel: '[260×8192]', storage: DENSE_STORE,
+  detail: 'Down-Projektion des HC-Mix F: 8192 → 260. 2.129.920 Parameter = 8,13 MiB f32.',
+});
+addWeight('w_hc_ffn_up', [CFG.hc * CFG.hidden, CFG.hcRank], W(141.4, -42), {
+  label: 'hc_ffn_up', op: 'hcPreF', color: C.hc, modes: ALL, shapeLabel: '[8192×256]', storage: DENSE_STORE,
+  detail: 'Up-Projektion des HC-Mix F: 256 → 8192. 2.097.152 Parameter = 8,00 MiB f32.',
+});
+
+// GDN-Gewichte (30 Layer)
+addWeight('w_gdn_qk', [4096, CFG.hidden], W(18, 12), {
+  label: 'W_qk', op: 'gdnProj', color: C.gdn, modes: GP, storage: DENSE_STORE,
+  detail: 'Q/K-Projektion für 16 q- und 16 k-Heads: 4096×2048 = 8.388.608 Parameter = 32 MiB f32. Teil von blk.l.attn_qkv_gate.weight.',
+});
+addWeight('w_gdn_v', [4096, CFG.hidden], W(22, 12), {
+  label: 'W_v', op: 'gdnProj', color: C.gdn, modes: GP, storage: DENSE_STORE,
+  detail: 'Value-Projektion für 32 Heads × 128: 4096×2048 = 8.388.608 Parameter = 32 MiB f32. Teil von blk.l.attn_qkv_gate.weight.',
+});
+addWeight('w_gdn_z', [4096, CFG.hidden], W(26, 12), {
+  label: 'W_z', op: 'gdnProj', color: C.gdn, modes: GP, storage: DENSE_STORE,
+  detail: 'Gate-Projektion z für die Ausgabe-Norm: 4096×2048 = 8.388.608 Parameter = 32 MiB f32. Teil von blk.l.attn_qkv_gate.weight.',
+});
+addWeight('w_gdn_ba', [64, CFG.hidden], W(30, 12), {
+  label: 'W_b|a', op: 'gdnProj', color: C.gdn, modes: GP, shapeLabel: '[64×2048]', storage: DENSE_STORE,
+  detail: 'Beta/Alpha-Projektion: 64×2048 = 131.072 Parameter = 512 KiB f32 (32 b + 32 a). Im Container blk.l.ssm_beta_alpha.weight.',
+});
+addWeight('w_gdn_conv', [8192, CFG.gdnConv], W(42, 21.5), {
+  label: 'W_conv1d', op: 'gdnConv', color: C.conv, modes: GP, shapeLabel: '[8192×4]', storage: F32_STORE,
+  detail: 'Depthwise-Conv-Gewichte: 8192 Kanäle × 4 Taps = 32.768 Parameter = 128 KiB f32 (blk.l.ssm_conv1d.weight).',
+});
+addWeight('w_gdn_dt', [CFG.gdnVHeads], W(74.5, 16), {
+  label: 'dt_bias', op: 'gdnRecur', color: C.gdn, modes: GP, shapeLabel: '[32]', storage: F32_STORE,
+  detail: 'Zeitschritt-Bias für den Decay, 32 Werte = 128 B f32 (blk.l.ssm_dt.bias).',
+});
+addWeight('w_gdn_alog', [CFG.gdnVHeads], W(87.5, 16), {
+  label: 'A_log (ssm_a)', op: 'gdnRecur', color: C.gdn, modes: GP, shapeLabel: '[32]', storage: F32_STORE,
+  detail: 'Decay-Log-Parameter pro Value-Head, 32 Werte = 128 B f32 (blk.l.ssm_a). decay = exp(A_log[h]·softplus(a+dt_bias)).',
+});
+addWeight('w_gdn_norm', [CFG.gdnHeadDim], W(98, 12.2), {
+  label: 'gdn_norm', op: 'gdnGateNorm', color: C.gdn, modes: GP, shapeLabel: '[128]', storage: F32_STORE,
+  detail: 'Geteiltes RMSNorm-Gewicht pro Head (128 Werte = 512 B f32), wird für alle 32 Value-Heads verwendet.',
+});
+addWeight('w_gdn_out', [CFG.hidden, 4096], W(114, 10.5), {
+  label: 'W_out', op: 'gdnOut', color: C.gdn, modes: GP, storage: DENSE_STORE,
+  detail: 'Ausgabe-Projektion 4096 → 2048: 8.388.608 Parameter = 32 MiB f32 (blk.l.ssm_out.weight).',
+});
+
+// PLE-Gewichte (nur Layer 1)
+addWeight('w_ple_table', [CFG.pleRows, CFG.pleHeadDim], W(10, 43), {
+  label: 'per_layer_token_embd', op: 'pleHash', short: 'PLE-Tabelle', color: C.ple, modes: PLE, shapeLabel: '[160.003.584×128]',
+  storage: 'Q5_0 · 14,08 GB im GGUF · Q8 ≈21,5 GB im 47-GB-Container',
+  readNote: 'nur 16 Zeilen × 128 = 2048 Werte (≈8 KiB f32, ≈1,4 KiB Q5_0) pro Token',
+  activeFrac: (16 * CFG.pleHeadDim) / (CFG.pleRows * CFG.pleHeadDim),
+  detail: 'PLE-Tabelle: 160.003.584 Zeilen × 128 = 20.480.458.752 Parameter (20,48 Mrd.). Sie ist damit der größte Einzelposten, wird aber pro Token nur an 16 Stellen gelesen (8 Bigramm- + 8 Trigramm-Heads).',
+});
+addWeight('w_ple_key', [CFG.hc * CFG.hidden, CFG.pleHeads * CFG.pleHeadDim], W(30.5, 36.5), {
+  label: 'ple_key', op: 'pleProj', color: C.ple, modes: PLE, shapeLabel: '[8192×2048]', storage: DENSE_STORE,
+  detail: 'PLE-Key-Projektion 2048 → 8192 (4 Streams × 2048): 16.777.216 Parameter = 64 MiB f32 (blk.1.ple_key.weight).',
+});
+addWeight('w_ple_value', [CFG.hidden, CFG.pleHeads * CFG.pleHeadDim], W(35.5, 36.5), {
+  label: 'ple_value', op: 'pleProj', color: C.ple, modes: PLE, shapeLabel: '[2048×2048]', storage: DENSE_STORE,
+  detail: 'PLE-Value-Projektion 2048 → 2048: 4.194.304 Parameter = 16 MiB f32 (blk.1.ple_value.weight).',
+});
+addWeight('w_ple_norm_key', [CFG.hc * CFG.hidden], W(55, 36.2), {
+  label: 'ple_norm_key', op: 'pleGate', color: C.ple, modes: PLE, shapeLabel: '[8192]', storage: F32_STORE,
+  detail: 'RMSNorm-Gewicht für pk (4×2048), 8192 Parameter = 32 KiB f32.',
+});
+addWeight('w_ple_norm_query', [CFG.hc * CFG.hidden], W(60, 36.2), {
+  label: 'ple_norm_query', op: 'pleGate', color: C.ple, modes: PLE, shapeLabel: '[8192]', storage: F32_STORE,
+  detail: 'RMSNorm-Gewicht für die vier Residual-Streams (4×2048), 8192 Parameter = 32 KiB f32.',
+});
+addWeight('w_ple_norm_conv', [CFG.hc * CFG.hidden], W(82, 34.5), {
+  label: 'ple_norm_conv', op: 'pleConv', color: C.ple, modes: PLE, shapeLabel: '[8192]', storage: F32_STORE,
+  detail: 'RMSNorm-Gewicht vor der PLE-Conv1d, 8192 Parameter = 32 KiB f32.',
+});
+addWeight('w_ple_conv1d', [CFG.hc * CFG.hidden, 4], W(87, 34.5), {
+  label: 'ple_conv1d', op: 'pleConv', color: C.ple, modes: PLE, shapeLabel: '[8192×4]', storage: F32_STORE,
+  detail: 'Depthwise-Conv1d-Gewichte mit 4 Taps, 8192×4 = 32.768 Parameter = 128 KiB f32.',
+});
+
+// Full-Attention-Gewichte (10 Layer)
+addWeight('w_sa_q', [8192, CFG.hidden], W(13, 13), {
+  label: 'W_q (q|gate)', op: 'saProj', color: C.sa, modes: SA, shapeLabel: '[8192×2048]', storage: DENSE_STORE,
+  detail: 'Query+Gate-Projektion: 16 Q-Heads × 2×256 = 8192 Zeilen × 2048 = 16.777.216 Parameter = 64 MiB f32 (blk.l.attn_q.weight).',
+});
+addWeight('w_sa_k', [512, CFG.hidden], W(17, 13), {
+  label: 'W_k', op: 'saProj', color: C.sa, modes: SA, shapeLabel: '[512×2048]', storage: DENSE_STORE,
+  detail: 'Key-Projektion für 2 KV-Heads × 256: 1.048.576 Parameter = 4 MiB f32 (blk.l.attn_k.weight).',
+});
+addWeight('w_sa_v', [512, CFG.hidden], W(21, 13), {
+  label: 'W_v', op: 'saProj', color: C.sa, modes: SA, shapeLabel: '[512×2048]', storage: DENSE_STORE,
+  detail: 'Value-Projektion für 2 KV-Heads × 256: 1.048.576 Parameter = 4 MiB f32 (blk.l.attn_v.weight).',
+});
+addWeight('w_sa_idx_q', [512, CFG.hidden], W(25, 13), {
+  label: 'W_idx_q', op: 'saProj', color: C.idx, modes: SA, shapeLabel: '[512×2048]', storage: DENSE_STORE,
+  detail: 'Indexer-Query-Projektion: 4 Heads × 128 = 512 Zeilen × 2048 = 1.048.576 Parameter = 4 MiB f32.',
+});
+addWeight('w_sa_idx_k', [128, CFG.hidden], W(29, 13), {
+  label: 'W_idx_k', op: 'saProj', color: C.idx, modes: SA, shapeLabel: '[128×2048]', storage: DENSE_STORE,
+  detail: 'Indexer-Key-Projektion: 128 Zeilen × 2048 = 262.144 Parameter = 1 MiB f32.',
+});
+addWeight('w_sa_qnorm', [CFG.saHeadDim], W(59, 28), {
+  label: 'attn_q_norm', op: 'qNormRope', color: C.sa, modes: SA, shapeLabel: '[256]', storage: F32_STORE,
+  detail: 'RMSNorm-Gewicht pro Q-Head, 256 Parameter = 1 KiB f32.',
+});
+addWeight('w_sa_knorm', [CFG.saHeadDim], W(58, 15.5), {
+  label: 'attn_k_norm', op: 'kNormRope', color: C.sa, modes: SA, shapeLabel: '[256]', storage: F32_STORE,
+  detail: 'RMSNorm-Gewicht pro KV-Head, 256 Parameter = 1 KiB f32.',
+});
+addWeight('w_idx_qnorm', [CFG.idxHeadDim], W(49, 11.2), {
+  label: 'idx_q_norm', op: 'idxQNormRope', color: C.idx, modes: SA, shapeLabel: '[128]', storage: F32_STORE,
+  detail: 'RMSNorm-Gewicht pro Indexer-Head, 128 Parameter = 512 B f32.',
+});
+addWeight('w_idx_knorm', [CFG.idxHeadDim], W(53, 1.2), {
+  label: 'idx_k_norm', op: 'idxPool', color: C.idx, modes: SA, shapeLabel: '[128]', storage: F32_STORE,
+  detail: 'RMSNorm-Gewicht für gepoolte Block-Keys, 128 Parameter = 512 B f32.',
+});
+addWeight('w_sa_o', [CFG.hidden, 4096], W(113, 8), {
+  label: 'W_o', op: 'saOut', color: C.sa, modes: SA, storage: DENSE_STORE,
+  detail: 'Ausgabe-Projektion 4096 → 2048: 8.388.608 Parameter = 32 MiB f32 (blk.l.attn_output.weight).',
+});
+
+// MoE-Gewichte (alle 40 Layer)
+addWeight('w_router', [CFG.experts, CFG.hidden], W(124, -36), {
+  label: 'W_router', op: 'router', color: C.route, modes: ALL, shapeLabel: '[256×2048]', storage: DENSE_STORE,
+  detail: 'Router-Gate: 256 Experten × 2048 = 524.288 Parameter = 2 MiB f32 (blk.l.ffn_gate_inp.weight).',
+});
+addWeight('w_sh_gate_inp', [CFG.hidden], W(131, -52), {
+  label: 'w_shexp_gate', op: 'shared', color: C.moe, modes: ALL, shapeLabel: '[2048]', storage: F32_STORE,
+  detail: 'Vektor für das Skalar-Gate des Shared Experts: σ(⟨x̂_ffn, w⟩). 2048 Parameter = 8 KiB f32.',
+});
+addWeight('w_sh_gate', [CFG.expertFF, CFG.hidden], W(115, -42), {
+  label: 'W_gate (shared)', short: 'W_gate sh', op: 'shared', color: C.moe, modes: ALL, shapeLabel: '[512×2048]', storage: DENSE_STORE,
+  detail: 'Shared-Expert-Gate-Projektion: 512×2048 = 1.048.576 Parameter = 4 MiB f32.',
+});
+addWeight('w_sh_up', [CFG.expertFF, CFG.hidden], W(119, -42), {
+  label: 'W_up (shared)', short: 'W_up sh', op: 'shared', color: C.moe, modes: ALL, shapeLabel: '[512×2048]', storage: DENSE_STORE,
+  detail: 'Shared-Expert-Up-Projektion: 512×2048 = 1.048.576 Parameter = 4 MiB f32.',
+});
+addWeight('w_sh_down', [CFG.hidden, CFG.expertFF], W(123, -42), {
+  label: 'W_down (shared)', short: 'W_down sh', op: 'shared', color: C.moe, modes: ALL, shapeLabel: '[2048×512]', storage: DENSE_STORE,
+  detail: 'Shared-Expert-Down-Projektion: 2048×512 = 1.048.576 Parameter = 4 MiB f32.',
+});
+addWeight('w_e_gate', [CFG.experts, CFG.expertFF, CFG.hidden], W(110, -65), {
+  label: 'W_gate (256 Experten)', short: 'W_gate ×256', op: 'routed', color: C.moe, modes: ALL, shapeLabel: '[256×512×2048]', storage: EXP_GATE_STORE,
+  readNote: '8/256 Experten ≈ 4,72 MB pro Layer und Token', activeFrac: CFG.topK / CFG.experts,
+  detail: 'Gate-Projektion aller 256 Experten: 256×512×2048 = 268.435.456 Parameter; f32-äquivalent 1,00 GiB pro Layer. Im GGUF Q4_K: 6,04 GB über alle 40 Layer (≈151 MB/Layer). Pro Token werden nur 8 Experten gelesen.',
+});
+addWeight('w_e_up', [CFG.experts, CFG.expertFF, CFG.hidden], W(118, -65), {
+  label: 'W_up (256 Experten)', short: 'W_up ×256', op: 'routed', color: C.moe, modes: ALL, shapeLabel: '[256×512×2048]', storage: EXP_GATE_STORE,
+  readNote: '8/256 Experten ≈ 4,72 MB pro Layer und Token', activeFrac: CFG.topK / CFG.experts,
+  detail: 'Up-Projektion aller 256 Experten: 268.435.456 Parameter; f32-äquivalent 1,00 GiB pro Layer. Im GGUF Q4_K: 6,04 GB über alle 40 Layer (≈151 MB/Layer).',
+});
+addWeight('w_e_down', [CFG.experts, CFG.hidden, CFG.expertFF], W(126, -65), {
+  label: 'W_down (256 Experten)', short: 'W_down ×256', op: 'routed', color: C.moe, modes: ALL, shapeLabel: '[256×2048×512]', storage: EXP_DOWN_STORE,
+  readNote: '8/256 Experten ≈ 5,80 MB pro Layer und Token', activeFrac: CFG.topK / CFG.experts,
+  detail: 'Down-Projektion aller 256 Experten: 268.435.456 Parameter; f32-äquivalent 1,00 GiB pro Layer. GGUF-Quelle: 7,424 GB über alle 40 Layer (≈185,6 MB/Layer).',
+});
+
+// ------------------------------------------------------------------ edges ---
+// Gemeinsamer Einstieg / PLE-Injektion
+addEdge('hIn', 'pleAdd', [4, CFG.hidden], { modes: PLE, labelT: 0.52 });
+addEdge('pleDelta', 'pleAdd', [4, CFG.hidden], {
+  modes: PLE, bendY: 22, labelT: 0.52, labelY: 0.15, width: 0.026, color: C.ple,
+});
+addEdge('pleAdd', 'hcPreA', [4, CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.2 });
+addEdge('hIn', 'hcPreA', [4, CFG.hidden], { modes: ['gdn', 'sa'], labelT: 0.52, labelY: 0.22 });
+addEdge('hcPreA', 'xnA', [CFG.hidden], { modes: ALL, labelT: 0.5 });
+addEdge('hcPreA', 'injA', [CFG.hc], { modes: ALL, labelT: 0.5, width: 0.016, color: C.hc, labelY: 0.05 });
+addEdge('injA', 'hcCombA', [CFG.hc], { modes: ALL, bendY: -4.5, labelT: 0.45, width: 0.016, color: C.hc, labelY: 0.22, noBytes: false });
+addEdge('projAttn', 'hcCombA', [CFG.hidden], { modes: ALL, labelT: 0.5, labelY: 0.28 });
+addEdge('hIn', 'hcCombA', [4, CFG.hidden], {
+  modes: ['gdn', 'sa'], bendY: -11, labelT: 0.5, labelY: 0.35, width: 0.018, opacity: 0.30, color: C.hc,
+});
+addEdge('pleAdd', 'hcCombA', [4, CFG.hidden], {
+  modes: PLE, bendY: -10, labelT: 0.52, labelY: 0.35, width: 0.018, opacity: 0.30, color: C.hc,
+});
+addEdge('hcCombA', 'hMid', [4, CFG.hidden], { modes: ALL, labelT: 0.5 });
+addEdge('hMid', 'hcPreF', [4, CFG.hidden], { modes: ALL, labelT: 0.5, labelY: -0.05 });
+addEdge('hcPreF', 'xnF', [CFG.hidden], { modes: ALL, labelT: 0.5 });
+addEdge('hcPreF', 'injF', [CFG.hc], { modes: ALL, labelT: 0.5, width: 0.016, color: C.hc, labelY: 0.05 });
+addEdge('injF', 'hcCombF', [CFG.hc], { modes: ALL, bendY: 2.0, labelT: 0.45, width: 0.016, color: C.hc, labelY: 0.22 });
+addEdge('moeOut', 'hcCombF', [CFG.hidden], { modes: ALL, labelT: 0.5, labelY: 0.20 });
+addEdge('hMid', 'hcCombF', [4, CFG.hidden], {
+  modes: ALL, labelT: 0.48, labelY: 0.45, width: 0.018, opacity: 0.30, color: C.hc,
+});
+addEdge('hcCombF', 'hOut', [4, CFG.hidden], { modes: ALL, labelT: 0.5 });
+
+// GDN-Pfad
+addEdge('xnA', 'gdnProj', [CFG.hidden], { modes: GP, labelT: 0.5 });
+addEdge('gdnProj', 'gqk', [2, 16, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gdnProj', 'gv', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gdnProj', 'gz', [32, 128], { modes: GP, labelT: 0.48, labelY: 0.22 });
+addEdge('gdnProj', 'ga', [32], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gdnProj', 'gb', [32], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gqk', 'gdnConv', [2, 16, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gv', 'gdnConv', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('convHist', 'gdnConv', [4, 8192], { modes: GP, state: true, labelT: 0.5, labelY: 0.20 });
+addEdge('gdnConv', 'qkC', [2, 16, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gdnConv', 'vC', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('qkC', 'qkNorm', [2, 16, 128], { modes: GP, labelT: 0.54, labelY: -0.55 });
+addEdge('qkNorm', 'qN', [16, 128], { modes: GP, labelT: 0.5, labelY: 0.28 });
+addEdge('qkNorm', 'kN', [16, 128], { modes: GP, labelT: 0.5, labelY: 0.20 });
+addEdge('qN', 'gdnRecur', [16, 128], { modes: GP, labelT: 0.5, labelY: 0.28 });
+addEdge('kN', 'gdnRecur', [16, 128], { modes: GP, labelT: 0.5, labelY: 0.20 });
+addEdge('vC', 'gdnRecur', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('ga', 'gdnRecur', [32], { modes: GP, labelT: 0.34, labelY: 0.22 });
+addEdge('gb', 'gdnRecur', [32], { modes: GP, labelT: 0.68, labelY: 0.22 });
+addEdge('stateS', 'gdnRecur', [32, 128, 128], { modes: GP, state: true, labelT: 0.26, labelY: 0.28 });
+addEdge('gdnRecur', 'stateS', [32, 128, 128], { modes: GP, state: true, noLabel: true });
+addEdge('gdnRecur', 'gout', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gz', 'gdnGateNorm', [32, 128], { modes: GP, labelT: 0.50, labelY: 0.30 });
+addEdge('gout', 'gdnGateNorm', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gdnGateNorm', 'ggn', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('ggn', 'gdnOut', [32, 128], { modes: GP, labelT: 0.5, labelY: 0.22 });
+addEdge('gdnOut', 'projAttn', [CFG.hidden], { modes: GP, labelT: 0.5, labelY: 0.22 });
+
+// PLE-Zweig
+addEdge('hIn', 'pleGate', [4, CFG.hidden], {
+  modes: PLE, bendY: 18, labelT: 0.55, labelY: 0.22, opacity: 0.30, color: C.ple,
+});
+addEdge('pleHash', 'pleEmb', [16, 128], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pleEmb', 'pleProj', [16, 128], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pleProj', 'pk', [4, CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pleProj', 'pv', [CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pk', 'pleGate', [4, CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pv', 'pleGate', [CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pleGate', 'pleG', [4, CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pleG', 'pleConv', [4, CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+addEdge('pleConv', 'pleDelta', [4, CFG.hidden], { modes: PLE, labelT: 0.5, labelY: 0.22, color: C.ple });
+
+// Full-Attention-Pfad
+addEdge('xnA', 'saProj', [CFG.hidden], { modes: SA, labelT: 0.5 });
+addEdge('saProj', 'qGate', [16, 2, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('saProj', 'kRaw', [2, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('saProj', 'vRaw', [2, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('saProj', 'idxQRaw', [4, 128], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('saProj', 'idxKRaw', [128], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('qGate', 'splitQG', [16, 2, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('splitQG', 'q', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.24 });
+addEdge('splitQG', 'saGate', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('q', 'qNormRope', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('qNormRope', 'qR', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('kRaw', 'kNormRope', [2, 256], { modes: SA, labelT: 0.5, labelY: 0.24 });
+addEdge('kNormRope', 'kR', [2, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('kR', 'saKV', [2, 256], { modes: SA, state: true, labelT: 0.5, labelY: 0.22 });
+addEdge('vRaw', 'saKV', [2, 256], { modes: SA, state: true, labelT: 0.5, labelY: 0.22 });
+addEdge('idxQRaw', 'idxQNormRope', [4, 128], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('idxQNormRope', 'idxQR', [4, 128], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('idxKRaw', 'idxKCache', [128], { modes: SA, state: true, labelT: 0.5, labelY: 0.22 });
+addEdge('idxKCache', 'idxPool', [4, 128], { modes: SA, state: true, labelT: 0.5, labelY: 0.22 });
+addEdge('idxPool', 'blockKeys', [128, 128], {
+  modes: SA, state: true, shapeLabel: '[nb×128]', noBytes: true, labelT: 0.5, labelY: 0.22,
+});
+addEdge('idxQR', 'idxScore', [4, 128], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('blockKeys', 'idxScore', [128, 128], {
+  modes: SA, state: true, shapeLabel: '[nb×128]', noBytes: true, labelT: 0.5, labelY: 0.22,
+});
+addEdge('idxScore', 'blockScores', [128, 128], {
+  modes: SA, shapeLabel: '[nb]', noBytes: true, labelT: 0.5, labelY: 0.22, color: C.idx,
+});
+addEdge('blockScores', 'topK', [128, 128], {
+  modes: SA, shapeLabel: '[nb]', noBytes: true, labelT: 0.5, labelY: 0.22, color: C.idx,
+});
+addEdge('topK', 'selTok', [CFG.idxTopK], {
+  modes: SA, shapeLabel: '[≤2048]', bytes: CFG.idxTopK * 4, labelT: 0.5, labelY: 0.22, color: C.idx,
+});
+addEdge('qR', 'saAttn', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('saKV', 'saAttn', [2, 256], {
+  modes: SA, state: true, shapeLabel: '[ctx×2×256]', noBytes: true, labelT: 0.5, labelY: 0.22,
+});
+addEdge('selTok', 'saAttn', [CFG.idxTopK], {
+  modes: SA, shapeLabel: '[≤2048]', bytes: CFG.idxTopK * 4, labelT: 0.42, labelY: 0.25, color: C.idx, bendY: -2.5,
+});
+addEdge('saAttn', 'attnRaw', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('attnRaw', 'outGate', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('saGate', 'outGate', [16, 256], { modes: SA, labelT: 0.52, labelY: 0.26, color: C.sa });
+addEdge('outGate', 'attnGated', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('attnGated', 'saOut', [16, 256], { modes: SA, labelT: 0.5, labelY: 0.22 });
+addEdge('saOut', 'projAttn', [CFG.hidden], { modes: SA, labelT: 0.5, labelY: 0.22 });
+
+// MoE-Pfad
+addEdge('xnF', 'router', [CFG.hidden], { modes: ALL, labelT: 0.5 });
+addEdge('router', 'routerLogits', [CFG.experts], { modes: ALL, labelT: 0.5, labelY: 0.22 });
+addEdge('routerLogits', 'route', [CFG.experts], { modes: ALL, labelT: 0.5, labelY: 0.22 });
+addEdge('route', 'expIds', [CFG.topK], { modes: ALL, noLabel: true, color: C.route });
+addEdge('expIds', 'routed', [CFG.topK], { modes: ALL, noLabel: true, color: C.route });
+addEdge('route', 'expW', [CFG.topK], { modes: ALL, noLabel: true, color: C.route });
+addEdge('expW', 'combine', [CFG.topK], { modes: ALL, noLabel: true, color: C.route });
+addEdge('xnF', 'shared', [CFG.hidden], { modes: ALL, labelT: 0.5 });
+addEdge('xnF', 'routed', [CFG.hidden], { modes: ALL, labelT: 0.45, labelY: 0.20 });
+addEdge('shared', 'sharedOut', [CFG.hidden], { modes: ALL, labelT: 0.5, labelY: 0.22 });
+addEdge('sharedOut', 'combine', [CFG.hidden], { modes: ALL, labelT: 0.5, labelY: 0.24 });
+addEdge('routed', 'routedOut', [CFG.topK, CFG.hidden], { modes: ALL, labelT: 0.5, labelY: 0.22 });
+addEdge('routedOut', 'combine', [CFG.topK, CFG.hidden], { modes: ALL, labelT: 0.5, labelY: 0.22 });
+addEdge('combine', 'moeOut', [CFG.hidden], { modes: ALL, labelT: 0.5, labelY: 0.28 });
+
+// ------------------------------------------------------------------ lanes ---
+const laneDefs = [
+  ['Token-Mixer · GDN (30 Layer)', V(78, 44.5, 0), GP],
+  ['Token-Mixer · Block-Sparse Attention (10 Layer)', V(68, 44.5, 0), SA],
+  ['PLE · nur Layer 1', V(55, 51.8, 0), PLE],
+  ['Hyper-Connections', V(4.5, 20.5, 0), ALL],
+  ['MoE · 256 Experten · Top-8 · Shared Expert', V(108, -76.2, 0), ALL],
+  ['Restlicher Layer: h_out → nächster Layer', V(67, -55.8, 0), ALL],
+];
+for (const [text, pos, modes] of laneDefs) {
+  const o = makeLabel(text, 'lane-label', null, pos).obj;
+  o.userData.modes = modes;
+  lanes.push(o);
+}
+
+// ------------------------------------------------------------- views / modes ---
+const VIEW_KEYS = {
+  gdn_proj: ['xnA', 'gdnProj', 'gqk', 'gv', 'gz', 'ga', 'gb'],
+  gdn_conv: ['gqk', 'gv', 'gdnConv', 'convHist', 'qkC', 'vC'],
+  gdn_recur: ['qkC', 'qkNorm', 'qN', 'kN', 'vC', 'gdnRecur', 'stateS', 'gout', 'ga', 'gb'],
+  gdn_out: ['gz', 'gout', 'gdnGateNorm', 'ggn', 'gdnOut', 'projAttn', 'hcCombA', 'hMid'],
+  moe: [
+    'xnF', 'router', 'routerLogits', 'route', 'expIds', 'expW',
+    'shared', 'sharedOut', 'routed', 'routedOut', 'combine', 'moeOut', 'hcCombF', 'hOut',
+  ],
+  ple: [
+    'hIn', 'pleAdd', 'pleHash', 'pleEmb', 'pleProj', 'pk', 'pv',
+    'pleGate', 'pleG', 'pleConv', 'pleDelta',
+  ],
+  sa_proj: [
+    'xnA', 'saProj', 'qGate', 'kRaw', 'vRaw', 'idxQRaw', 'idxKRaw',
+    'splitQG', 'q', 'saGate', 'qNormRope', 'qR', 'kNormRope', 'kR',
+    'idxQNormRope', 'idxQR',
+  ],
+  sa_index: [
+    'idxQRaw', 'idxKRaw', 'idxQNormRope', 'idxQR',
+    'idxKCache', 'idxPool', 'blockKeys', 'idxScore', 'blockScores', 'topK', 'selTok',
+  ],
+  sa_attn: [
+    'qR', 'saKV', 'selTok', 'saAttn', 'attnRaw', 'saGate', 'outGate',
+    'attnGated', 'saOut', 'projAttn', 'hcCombA', 'hMid',
+  ],
+  sa_out: ['attnGated', 'saOut', 'projAttn', 'hcCombA', 'hMid'],
+};
+
+const viewSets = { overview: null };
+for (const [view, keys] of Object.entries(VIEW_KEYS)) {
+  const set = new Set(keys.filter((k) => {
+    if (!nodes.has(k)) { console.warn('view key missing node', view, k); return false; }
+    return true;
+  }));
+  viewSets[view] = set;
+}
+
+// Jeder Knoten kennt die Ansichten, in denen er vorkommt.
+for (const node of nodes.values()) {
+  if (node.type === 'weight') continue;
+  node.views = new Set();
+  for (const [view, set] of Object.entries(viewSets)) {
+    if (set && set.has(node.key)) node.views.add(view);
+  }
+}
+// Gewichte erscheinen genau dort, wo ihre Operation erscheint.
+for (const node of nodes.values()) {
+  if (node.type !== 'weight') continue;
+  const op = node.data.op ? nodes.get(node.data.op) : null;
+  node.views = new Set(op ? op.views : []);
+}
+
+const MODE_VIEWS = {
+  gdn: [
+    ['overview', 'Übersicht'], ['gdn_proj', 'Projektionen'], ['gdn_conv', 'Conv + SiLU'],
+    ['gdn_recur', 'DeltaNet-Rekurrenz'], ['gdn_out', 'Head-Norm + Ausgabe'], ['moe', 'MoE'],
+  ],
+  ple: [
+    ['overview', 'Übersicht'], ['ple', 'PLE'], ['gdn_proj', 'Projektionen'],
+    ['gdn_conv', 'Conv + SiLU'], ['gdn_recur', 'Rekurrenz'], ['gdn_out', 'Ausgabe'], ['moe', 'MoE'],
+  ],
+  sa: [
+    ['overview', 'Übersicht'], ['sa_proj', 'Q/K/V + RoPE'], ['sa_index', 'Indexer + Top-k'],
+    ['sa_attn', 'Block-Sparse Attention'], ['sa_out', 'Ausgabe'], ['moe', 'MoE'],
+  ],
+};
+
+const MODE_INFO = {
+  gdn: {
+    label: 'Gated DeltaNet',
+    statMode: 'GDN · 30 von 40',
+    statState: 'S 2 MiB + Conv 128 KiB',
+    tags: [
+      ['30 / 40 Layer', 'green'],
+      ['DeltaNet-State [32×128×128]', 'gold'],
+      ['16 q/k · 32 v Heads', ''],
+      ['Top-8 MoE · 256 Experten', ''],
+    ],
+  },
+  sa: {
+    label: 'Full Attention',
+    statMode: 'Attention · 10 von 40',
+    statState: 'KV 4 KiB/Token + Indexer 0,6 KiB/Token',
+    tags: [
+      ['10 / 40 Layer', ''],
+      ['16 Q · 2 KV · Head 256', ''],
+      ['Indexer 4×128 · Top-2048', 'gold'],
+      ['Blöcke à 4 Tokens', ''],
+    ],
+  },
+  ple: {
+    label: 'Layer 1 · GDN + PLE',
+    statMode: 'Layer 1 · GDN + PLE',
+    statState: 'GDN 2,125 MiB + PLE-Historie 320 KiB',
+    tags: [
+      ['Nur Layer 1', 'gold'],
+      ['PLE-Tabelle 20,48 Mrd. Parameter', 'gold'],
+      ['n-gram 2 + 3 · 16 Zeilen/Token', ''],
+      ['sonst GDN-Layer', 'green'],
+    ],
+  },
+};
+
+const VIEW_INFO = {
+  gdn_overview: {
+    title: 'GDN-Decoder-Layer', shape: 'h[4×2048] → HC-Mix → GDN → HC-Combine → HC-Mix → MoE → HC-Combine → h_out[4×2048]',
+    detail: 'Gesamtkarte eines Gated-DeltaNet-Layers (30 von 40 Layern). Die Token-Mixer-Hälfte läuft oben links nach rechts: Projektionen → Conv1d → L2-Norm → DeltaNet-Rekurrenz mit 32×128×128-State → Head-Norm/Gate → W_out. Danach folgt die MoE-Hälfte rechts nach links mit Router, Shared Expert, 8 Routed Experts und Combine. Die vier Residual-Streams (gold) laufen an beiden Hälften vorbei.',
+  },
+  sa_overview: {
+    title: 'Full-Attention-Decoder-Layer', shape: 'h[4×2048] → HC-Mix → Q/K/V + Indexer → Block-Sparse Attention → HC-Combine → HC-Mix → MoE → HC-Combine → h_out[4×2048]',
+    detail: 'Gesamtkarte eines Full-Attention-Layers (jeder 4. Layer, 10 von 40). Oben laufen Q/K/V- und Indexer-Projektionen, darunter der Indexer mit 4-Token-Block-Pooling und Top-512-Blöcken, rechts die Attention über die selektierten Tokens. Unten folgt dieselbe MoE-Hälfte wie im GDN-Layer.',
+  },
+  ple_overview: {
+    title: 'Layer 1 · GDN + PLE', shape: 'res[4×2048] + Δ_PLE[4×2048] → HC-Mix → GDN → HC-Combine → HC-Mix → MoE → HC-Combine',
+    detail: 'Layer 1 ist ein GDN-Layer mit zusätzlichem PLE-Zweig (per-layer n-gram embedding). Der PLE-Zweig läuft oben: n-gram-Lookup in der 160-Mio.-Zeilen-Tabelle, Key/Value-Projektion, Similarity-Gate, dilatierte Conv1d, dann Δ_PLE → res vor HC-Mix A. Der restliche Layer ist identisch zum GDN-Layer.',
+  },
+  moe: {
+    title: 'MoE-Hälfte · 256 Experten, Top-8', shape: 'x̂_ffn[2048] → Router[256] → Top-8 → 8×SwiGLU(512) + Shared Expert(512) → moe_out[2048]',
+    detail: 'Alle 40 Layer nutzen dasselbe MoE-Design. Der Router erzeugt 256 Logits, Softmax und Top-8 mit Renormierung. Der Shared Expert (SwiGLU, Intermediär 512) läuft immer; 8 von 256 Routed Experts (je SwiGLU 512) werden gewichtet addiert. Ein Experte hat 3×512×2048 = 3.145.728 Parameter; pro Token werden 8/256 = 3,125 % der Expertengewichte gelesen.',
+  },
+  gdn_proj: {
+    title: 'GDN-Projektionen', shape: 'x̂[2048] → 5 GEMVs → q|k[4096], v[4096], z[4096], a[32], b[32]',
+    detail: 'Die fünf GEMVs sind W_qk (4096×2048), W_v (4096×2048), W_z (4096×2048), W_a (32×2048) und W_b (32×2048). Zusammen 33,69 Mio. Parameter und 25,30 Mio. MACs pro Token. q|k enthält 16 Q- und 16 K-Heads à 128; v und z je 32 Heads à 128.',
+  },
+  gdn_conv: {
+    title: 'Conv1d + SiLU', shape: 'q|k[4096] + v[4096] + hist[4×8192] → Conv1d (Kernel 4) + SiLU → q|k′[4096] + v′[4096]',
+    detail: 'Depthwise-Conv über 8192 Kanäle mit je 4 Gewichten (32.768 MACs) und SiLU. Die Historie [4×8192] = 128 KiB pro GDN-Layer wird pro Token um einen Slot verschoben. Kein Mixing zwischen Kanälen; erst die folgende Norm/Rekurrenz mischt.',
+  },
+  gdn_recur: {
+    title: 'DeltaNet-Rekurrenz', shape: 'q_n[16×128] + k_n[16×128] + v′[32×128] + a[32] + b[32] + S[32×128×128] → gdn_out[32×128]',
+    detail: 'Kern des GDN-Layers: Pro Value-Head h (0..31) wird die 128×128-Matrix S mit decay skaliert, dann pro Zeile i das Delta (v[i] − ⟨S[i],k⟩)·β berechnet, S[i] += delta·k aktualisiert und out[i] = ⟨S[i],q⟩ gelesen. q/k stammen vom Head h mod 16. S bleibt 2 MiB pro Layer, unabhängig vom Kontext; 32×49.152 = 1,57 Mio. MACs plus 524.288 Decay-Multiplikationen.',
+  },
+  gdn_out: {
+    title: 'Head-Norm, z-Gate und Ausgabe', shape: 'gdn_out[32×128] + z[32×128] → RMSNorm · gdn_norm · σ(z) → gdn_gated[4096] → W_out[2048×4096] → proj_attn[2048]',
+    detail: 'Pro Head RMSNorm über 128 Werte mit geteiltem gdn_norm[128], multipliziert mit σ(z). Danach projiziert W_out [2048×4096] die 4096 Werte auf 2048 (8,39 Mio. MACs). HC-Combine A schreibt proj_attn in die vier Residual-Streams.',
+  },
+  ple: {
+    title: 'PLE-Zweig · Layer 1', shape: 'Token-Historie → n-gram-Lookup[16×128] → W_key/W_value → Gate → Conv1d → Δ[4×2048] → res',
+    detail: 'PLE ist ein separater, vorgeschalteter Token-Mixer nur in Layer 1. Die Tabelle [160.003.584×128] wird nur an 16 Zeilen gelesen (2048 Werte). W_key [8192×2048] und W_value [2048×2048] kosten 20,97 Mio. MACs; Gate und Conv sind elementweise bzw. depthwise. Δ_PLE wird vor HC-Mix A auf die Residual-Streams addiert.',
+  },
+  sa_proj: {
+    title: 'Q/K/V + Indexer + RoPE', shape: 'x̂[2048] → W_q[8192×2048], W_k[512×2048], W_v[512×2048], W_idx_q[512×2048], W_idx_k[128×2048] → Norm + RoPE',
+    detail: 'W_q liefert pro Q-Head Query und Gate (2×256). W_k/W_v liefern je 2 KV-Heads × 256. Der Indexer projiziert 4 Heads × 128 für Q und einen gemeinsamen 128-Key. Danach: RMSNorm pro Head und RoPE auf den ersten 64 Kanälen (32 Paare). Zusammen 20,19 Mio. MACs für die Projektionen.',
+  },
+  sa_index: {
+    title: 'Indexer + Top-k', shape: 'idx_k[ctx×128] → 4-Token-Blöcke poolen → block_keys[nb×128]; idx_q_n[4×128] → Scores[nb] → Top-512-Blöcke → sel_tokens[≤2048]',
+    detail: 'Der Indexer mittelt idx_k über je 4 Tokens, normiert und rotiert den Block-Key. Dann bewertet er jeden Block mit der Summe von 4 Head-Dots (512 MACs pro Block) und wählt die Top-512-Blöcke. Der letzte Block wird immer behalten. Die Token-Indizes werden expandiert und sortiert. Bei pos ≤ 2047 (≤512 Blöcke) wird gar nicht gescort: alle Tokens werden gewählt.',
+  },
+  sa_attn: {
+    title: 'Block-Sparse Attention', shape: 'q_rope[16×256] + KV-Cache[ctx×2×256] + sel_tokens[≤2048] → softmax(QKᵀ/√256)·V → Gate → W_o → proj_attn[2048]',
+    detail: '16 Q-Heads teilen sich 2 KV-Heads (8 Q-Heads pro KV-Head). Jedes Q-Head berechnet Scores nur gegen die K-Zeilen in sel_tokens (≤2048), macht Softmax und summiert die zugehörigen V-Zeilen. Danach elementweises Sigmoid-Gate aus W_q und Ausgabeprojektion W_o [2048×4096] (8,39 Mio. MACs).',
+  },
+  sa_out: {
+    title: 'Attention-Ausgabe', shape: 'attn_gated[16×256] → W_o[2048×4096] → proj_attn[2048] → HC-Combine A → h_mid[4×2048]',
+    detail: 'Die 16×256-Head-Ausgabe wird von W_o auf 2048 projiziert und von HC-Combine A gewichtet in die vier Residual-Streams geschrieben.',
+  },
+};
+
+// ---------------------------------------------------- totals & HUD stats ----
+const weightNodes = [...nodes.values()].filter((n) => n.type === 'weight');
+function sumWeights(mode) {
+  let params = 0, bytes = 0, active = 0;
+  for (const n of weightNodes) {
+    if (!n.data.modes.includes(mode)) continue;
+    params += n.data.params;
+    bytes += n.data.bytesF32;
+    active += n.data.params * (n.data.activeFrac ?? 1);
+  }
+  return { params, bytes, active };
+}
+function modeOps(mode) {
+  return [...nodes.values()].filter((n) => n.type === 'operation' && n.data.modes.includes(mode));
+}
+function sumMacs(mode, pos = tokenPos) {
+  return modeOps(mode).reduce((a, n) => a + num(n.data.macs, pos), 0);
+}
+function modeActivations(mode) {
+  return [...nodes.values()].filter((n) => n.type === 'activation' && n.data.modes.includes(mode));
+}
+function modeStates(mode) {
+  return [...nodes.values()].filter((n) => n.type === 'state' && n.data.modes.includes(mode));
+}
+
+const W_GDN = sumWeights('gdn');
+const W_SA = sumWeights('sa');
+const W_PLE = sumWeights('ple');
+const PLE_TABLE = nodes.get('w_ple_table').data.params;
+const PLE_EXTRA_PARAMS = W_PLE.params - W_GDN.params - PLE_TABLE;
+const PLE_EXTRA_ACTIVE = W_PLE.active - W_GDN.active; // enthält die 16 gelesenen Tabellenzeilen
+const EMBED_PARAMS = CFG.vocab * CFG.hidden;
+const LM_HEAD_PARAMS = CFG.vocab * CFG.hidden;
+const HC_HEAD_PARAMS = CFG.hc * CFG.hidden + CFG.hc * CFG.hidden * CFG.hcRank + (CFG.hcRank + CFG.hc) * CFG.hc * CFG.hidden;
+const GLOBAL_PARAMS = CFG.gdnLayers * W_GDN.params + CFG.saLayers * W_SA.params +
+  PLE_TABLE + PLE_EXTRA_PARAMS + EMBED_PARAMS + LM_HEAD_PARAMS + HC_HEAD_PARAMS;
+const GLOBAL_BYTES_F32 = GLOBAL_PARAMS * 4;
+const ACTIVE_PARAMS = CFG.gdnLayers * W_GDN.active + CFG.saLayers * W_SA.active +
+  PLE_EXTRA_ACTIVE + HC_HEAD_PARAMS + LM_HEAD_PARAMS + CFG.hidden;
+
+const hudSub = document.getElementById('hudSub');
+hudSub.innerHTML =
+  `<b>${fmtParams(GLOBAL_PARAMS)}</b> Parameter · <b>36,0 GB</b> GGUF (Q4_K_M) · ` +
+  `f32-Äquivalent <b>${fmtBytes(GLOBAL_BYTES_F32)}</b> · <b>${fmtParams(ACTIVE_PARAMS)}</b> Parameter pro Token gelesen. ` +
+  `40 Layer = 30× Gated DeltaNet + 10× Block-Sparse Attention.`;
+
+let camGoal = null;
+let showViewInfo = null;
+
+function nodeVisibleIn(node, mode, view) {
+  if (!node.modes.includes(mode)) return false;
+  if (view === 'overview') return true;
+  return node.views.has(view);
+}
+
+function edgeVisibleInView(edge, mode, view) {
+  if (!edge.modes.includes(mode)) return false;
+  const a = nodes.get(edge.from);
+  const b = nodes.get(edge.to);
+  const via = edge.via ? nodes.get(edge.via) : null;
+  if (!a || !b) return false;
+  if (view === 'overview') {
+    return a.group.visible && b.group.visible && (!via || via.group.visible);
+  }
+  const set = viewSets[view];
+  if (!set) return false;
+  if (!set.has(edge.from) || !set.has(edge.to)) return false;
+  if (edge.via && !set.has(edge.via)) return false;
+  return true;
+}
+
+function applyView(view) {
+  const allowed = MODE_VIEWS[currentMode].map(([k]) => k);
+  if (!allowed.includes(view)) view = 'overview';
+  currentView = view;
+  const set = view === 'overview' ? null : viewSets[view];
+
+  for (const node of nodes.values()) {
+    node.group.visible = nodeVisibleIn(node, currentMode, view);
+  }
+  for (const edge of edges) {
+    const show = edgeVisibleInView(edge, currentMode, view);
+    edge.tube.visible = show;
+    edge.labelObj.obj.visible = show && currentView !== 'overview' && edge.labelObj.el.innerHTML.length > 0;
+  }
+  for (const wl of weightLinks) {
+    const wNode = nodes.get(wl.weightKey);
+    const opNode = nodes.get(wl.op);
+    wl.line.visible = Boolean(wNode?.group.visible && opNode?.group.visible);
+  }
+  for (const lane of lanes) {
+    lane.visible = view === 'overview' && lane.userData.modes.includes(currentMode);
+  }
+
+  if (selectedKey && !nodes.get(selectedKey)?.group.visible) {
+    selectedKey = null;
+  }
+  if (hoverKey && !nodes.get(hoverKey)?.group.visible) setHover(null);
+
+  document.querySelectorAll('#views .view-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === view);
+  });
+  refreshHighlights();
+}
+
+// -------------------------------------------------------------- inspector ---
+const infoKicker = document.getElementById('infoKicker');
+const infoTitle = document.getElementById('infoTitle');
+const infoShape = document.getElementById('infoShape');
+const infoMetrics = document.getElementById('infoMetrics');
+const infoFormula = document.getElementById('infoFormula');
+const infoDesc = document.getElementById('infoDesc');
+const infoHint = document.getElementById('infoHint');
+
+function esc(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function renderRows(rows) {
+  infoMetrics.innerHTML = (rows || []).map(([k, v, hi]) =>
+    `<div class="metric${hi ? ' hi' : ''}"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`
+  ).join('');
+}
+
+function showInfo(node) {
+  if (!node) return;
+  const d = nodeData(node);
+  infoKicker.textContent = d.kind || d.type || 'Inspektor';
+  infoTitle.textContent = d.title || '';
+  infoShape.textContent = d.shapeText || '';
+  if (d.type === 'weight') infoShape.style.color = '#fbbf24';
+  else if (d.type === 'operation') infoShape.style.color = '#93c5fd';
+  else if (d.kind === 'Zustand') infoShape.style.color = '#6ee7b7';
+  else infoShape.style.color = '#67e8f9';
+
+  let rows = [];
+  let formula = '';
+  if (d.type === 'operation') {
+    const macs = num(d.macs);
+    rows = [
+      ['I/O', d.io || '', false],
+      ['Rechenlast', macs > 0
+        ? `${fmtMacs(macs)} MACs ≈ ${fmtFlops(macs)} pro Token`
+        : '0 MACs · keine Matrix-Multiplikation', true],
+    ];
+    if (d.elementwise) rows.push(['Elementwise', d.elementwise, false]);
+    formula = d.formula || '';
+  } else if (d.type === 'weight') {
+    rows = d.metrics || [];
+  } else {
+    rows = d.metrics || [];
+  }
+  renderRows(rows);
+  if (formula) {
+    infoFormula.textContent = formula;
+    infoFormula.style.display = 'block';
+  } else {
+    infoFormula.style.display = 'none';
+  }
+  infoDesc.textContent = d.detail || '';
+  infoHint.style.display = 'none';
+}
+
+showViewInfo = function (view) {
+  let info;
+  if (view === 'overview') info = VIEW_INFO[`${currentMode}_overview`];
+  else info = VIEW_INFO[view];
+  if (!info) info = { title: view, shape: '', detail: '' };
+  infoKicker.textContent = 'Ansicht';
+  infoTitle.textContent = info.title;
+  infoShape.textContent = info.shape;
+  infoShape.style.color = '#67e8f9';
+  infoMetrics.innerHTML = '';
+  infoFormula.style.display = 'none';
+  infoDesc.textContent = info.detail;
+  infoHint.style.display = 'block';
+};
+
+function updateHudStats() {
+  const mi = MODE_INFO[currentMode];
+  document.getElementById('statMode').textContent = mi.statMode;
+  document.getElementById('statState').textContent = mi.statState;
+  const sw = sumWeights(currentMode);
+  const swEl = document.getElementById('statWeights');
+  if (currentMode === 'ple') {
+    swEl.textContent = `${fmtParams(sw.params - PLE_TABLE)} + ${fmtParams(PLE_TABLE)} Tabelle`;
+  } else {
+    swEl.textContent = `${fmtParams(sw.params)} P · ${fmtBytes(sw.bytes)} f32`;
+  }
+  const tagsEl = document.getElementById('hudTags');
+  tagsEl.innerHTML = mi.tags.map(([t, cls]) => `<span class="tag ${cls || ''}">${esc(t)}</span>`).join('');
+  document.querySelectorAll('#views .mode-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === currentMode);
+  });
+}
+
+// ---------------------------------------------------------------- camera ----
+function flyTo(pos, target) {
+  camGoal = {
+    pos: Array.isArray(pos) ? V(...pos) : pos.clone(),
+    target: Array.isArray(target) ? V(...target) : target.clone(),
+  };
+}
+
+function visibleBox() {
+  const box = new THREE.Box3();
+  for (const node of nodes.values()) {
+    if (node.group.visible) box.expandByPoint(node.pos);
+  }
+  if (box.isEmpty()) box.expandByPoint(V(70, -20, 0));
+  return box;
+}
+
+function safeRects() {
+  const W = innerWidth, H = innerHeight, m = 16;
+  const hud = document.getElementById('hud').getBoundingClientRect();
+  const info = document.getElementById('info').getBoundingClientRect();
+  const views = document.getElementById('views').getBoundingClientRect();
+  const token = document.getElementById('tokenbar').getBoundingClientRect();
+  const infoVisible = info.width > 0 && info.height > 0 && getComputedStyle(document.getElementById('info')).display !== 'none';
+  const bottom = Math.min(views.top, token.top) - m;
+  const top = m;
+  const rects = [];
+
+  // 1) Volle Breite unter HUD und Inspektor
+  const belowTop = Math.max(hud.bottom, infoVisible ? info.bottom : 0) + m;
+  if (bottom - belowTop > 170) rects.push({ x0: m, x1: W - m, y0: belowTop, y1: bottom });
+
+  // 2) Spalte zwischen HUD (links) und Inspektor (rechts), volle Höhe
+  if (infoVisible && info.left - (hud.right + m) > 220) {
+    rects.push({ x0: hud.right + m, x1: info.left - m, y0: top, y1: bottom });
+  }
+  // 3) Rechts vom HUD, unter dem Inspektor
+  if (infoVisible && bottom - (info.bottom + m) > 170 && W - (hud.right + m) > 300) {
+    rects.push({ x0: hud.right + m, x1: W - m, y0: info.bottom + m, y1: bottom });
+  }
+  // 4) Rechts vom HUD, volle Höhe (falls kein Inspektor sichtbar)
+  if (!infoVisible && W - (hud.right + m) > 300) {
+    rects.push({ x0: hud.right + m, x1: W - m, y0: top, y1: bottom });
+  }
+  if (!rects.length) rects.push({ x0: m, x1: W - m, y0: top, y1: bottom });
+  return rects.map((r) => ({
+    x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1,
+    w: Math.max(1, r.x1 - r.x0), h: Math.max(1, r.y1 - r.y0),
+    cx: (r.x0 + r.x1) / 2, cy: (r.y0 + r.y1) / 2,
+  }));
+}
+
+function projectedBBox(cam, points) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const v = new THREE.Vector3();
+  for (const p of points) {
+    v.copy(p).project(cam);
+    const sx = (v.x + 1) / 2 * innerWidth;
+    const sy = (-v.y + 1) / 2 * innerHeight;
+    if (sx < minX) minX = sx;
+    if (sx > maxX) maxX = sx;
+    if (sy < minY) minY = sy;
+    if (sy > maxY) maxY = sy;
+  }
+  return { minX, maxX, minY, maxY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY), cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+}
+
+function fitCameraToRect(rect, points, dir, center) {
+  const padX = 64, padY = 34;
+  const pw = Math.max(60, rect.w - 2 * padX);
+  const ph = Math.max(60, rect.h - 2 * padY);
+  const cam = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 1800);
+  let target = center.clone();
+  let dist = 160;
+  const place = () => {
+    cam.position.copy(target).addScaledVector(dir, dist);
+    cam.lookAt(target);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+  };
+  place();
+  let bb = projectedBBox(cam, points);
+  const s0 = Math.min(pw / bb.w, ph / bb.h);
+  dist = dist / s0;
+
+  for (let it = 0; it < 5; it++) {
+    place();
+    bb = projectedBBox(cam, points);
+    const dx = rect.cx - bb.cx;
+    const dy = rect.cy - bb.cy;
+    const ppw = innerHeight / (2 * dist * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2));
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0).normalize();
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1).normalize();
+    target.addScaledVector(right, -dx / ppw).addScaledVector(up, dy / ppw);
+    const ratio = Math.min(pw / bb.w, ph / bb.h);
+    dist = dist / ratio;
+  }
+  place();
+  bb = projectedBBox(cam, points);
+  return {
+    pos: cam.position.clone(), target: target.clone(),
+    scale: Math.min(pw / bb.w, ph / bb.h),
+    area: bb.w * bb.h,
+    bbox: bb, rect,
+  };
+}
+
+function viewCamera(view) {
+  const pts = [];
+  for (const node of nodes.values()) {
+    if (node.group.visible) pts.push(node.pos.clone());
+  }
+  if (!pts.length) pts.push(V(70, -20, 0));
+  const box = new THREE.Box3().setFromPoints(pts);
+  const center = box.getCenter(new THREE.Vector3());
+  const isOverview = view === 'overview';
+  const dir = isOverview
+    ? new THREE.Vector3(0.16, 0.13, 1).normalize()
+    : new THREE.Vector3(0.22, 0.17, 1).normalize();
+  let best = null;
+  for (const rect of safeRects()) {
+    const fit = fitCameraToRect(rect, pts, dir, center);
+    if (!best || fit.area > best.area * 1.02) best = fit;
+  }
+  return { pos: best.pos, target: best.target };
+}
+
+function buildViewButtons() {
+  const wrap = document.getElementById('viewButtons');
+  wrap.innerHTML = '';
+  for (const [view, label] of MODE_VIEWS[currentMode]) {
+    const b = document.createElement('button');
+    b.className = 'view-btn';
+    b.dataset.view = view;
+    b.textContent = label;
+    b.addEventListener('click', () => goToView(view));
+    wrap.appendChild(b);
+  }
+}
+
+function goToView(view) {
+  applyView(view);
+  showViewInfo(currentView);
+  const v = viewCamera(currentView);
+  flyTo(v.pos, v.target);
+  const url = new URL(location.href);
+  url.searchParams.set('mode', currentMode);
+  url.searchParams.set('view', currentView);
+  history.replaceState(null, '', url);
+}
+
+function setMode(mode, view = 'overview') {
+  if (!MODE_INFO[mode]) mode = 'gdn';
+  currentMode = mode;
+  buildViewButtons();
+  updateHudStats();
+  selectedKey = null;
+  applyView(view);
+  showViewInfo(currentView);
+  const v = viewCamera(currentView);
+  flyTo(v.pos, v.target);
+  if (drawerTab === 'sizes') renderDrawer('sizes');
+  const url = new URL(location.href);
+  url.searchParams.set('mode', currentMode);
+  url.searchParams.set('view', currentView);
+  history.replaceState(null, '', url);
+}
+
+// ------------------------------------------------------------------ drawer ---
+const drawer = document.getElementById('drawer');
+const drawerBody = document.getElementById('drawerBody');
+const sheetTitle = document.getElementById('sheetTitle');
+
+function layerStackInfo() {
+  const cells = [];
+  for (let l = 0; l < CFG.nLayer; l++) {
+    const isSA = (l % CFG.interval) === CFG.interval - 1;
+    const isPLE = l === CFG.pleLayer;
+    const cls = isSA ? 'sa' : isPLE ? 'ple' : '';
+    const ty = isSA ? 'Full Attention' : isPLE ? 'GDN + PLE' : 'Gated DeltaNet';
+    const meta = isSA ? '16 Q · 2 KV · Indexer' : isPLE ? 'GDN + PLE-Zweig' : 'DeltaNet · S 2 MiB';
+    cells.push(
+      `<button class="stack-cell ${cls}" data-layer="${l}" title="Layer ${l} anzeigen">` +
+      `<span class="ln">Layer ${String(l).padStart(2, '0')}</span>` +
+      `<span class="ty">${ty}</span><span class="meta">${meta}</span></button>`
+    );
+  }
+  return cells.join('');
+}
+
+function renderStack() {
+  sheetTitle.textContent = 'Layer-Stack · 40 Layer';
+  const gdnCount = CFG.gdnLayers;
+  const saCount = CFG.saLayers;
+  const wG = sumWeights('gdn').params;
+  const wS = sumWeights('sa').params;
+  const f32 = (n) => fmtBytes(n * 4);
+  drawerBody.innerHTML =
+    `<p class="drawer-note">Muster: <b>Layer 0,1,2 = GDN</b>, <b>Layer 3 = Full Attention</b>, dann alle 4 Layer wiederholt – insgesamt ${gdnCount}× Gated DeltaNet und ${saCount}× Block-Sparse Attention. <b>PLE</b> gibt es nur in Layer 1. Klick auf eine Layer-Kachel öffnet den passenden Layer-Typ in 3D.</p>` +
+    `<div class="stack-wrap"><div class="stack-grid">${layerStackInfo()}</div></div>` +
+    `<div class="stack-io">` +
+      `<span class="pill">Input · Token-Embedding <b>[248.320×2048]</b> · 508,6 Mio. P · eine Zeile [2048] = 8 KiB pro Token</span>` +
+      `<span class="pill gold">PLE-Tabelle <b>[160.003.584×128]</b> · 20,48 Mrd. P · 14,08 GB Q5_0 · nur Layer 1, 16 Zeilen/Token</span>` +
+      `<span class="pill">Output · HC-Head-Mix + LM-Head <b>[248.320×2048]</b> · 508,6 Mio. P · 545 MiB Q8 im Container</span>` +
+    `</div>` +
+    `<div class="summary-grid">` +
+      `<div class="summary-card"><span>Parameter gesamt</span><b>${fmtInt(GLOBAL_PARAMS)}<br>${fmtParams(GLOBAL_PARAMS)}</b></div>` +
+      `<div class="summary-card"><span>f32-Äquivalent</span><b>${fmtBytes(GLOBAL_BYTES_F32)}</b></div>` +
+      `<div class="summary-card"><span>Quelle GGUF Q4_K_M</span><b>36,0 GB<br><span style="font-weight:400;color:#93a9bf;font-size:10px">Container 35,8 GB (slim) bzw. 47,1 GB (PLE Q8)</span></b></div>` +
+      `<div class="summary-card"><span>Aktiv pro Token</span><b>${fmtParams(ACTIVE_PARAMS)}<br><span style="font-weight:400;color:#93a9bf;font-size:10px">${pct(ACTIVE_PARAMS / GLOBAL_PARAMS)} aller Parameter</span></b></div>` +
+    `</div>` +
+    `<h3 class="sec">Layer-Bilanz <small>logische Parameter; f32-Größe = 4 Byte/Parameter</small></h3>` +
+    `<div class="tbl-wrap"><table class="data"><thead><tr><th>Bestandteil</th><th>Anzahl</th><th class="num">Parameter / Layer</th><th class="num">f32 / Layer</th><th class="num">Parameter gesamt</th><th>State / Layer</th></tr></thead><tbody>` +
+      `<tr><td class="name"><span class="tag-mini">GDN</span>Gated DeltaNet + HC + MoE</td><td>${gdnCount} Layer</td><td class="num">${fmtInt(wG)}</td><td class="num">${f32(wG)}</td><td class="num">${fmtInt(wG * gdnCount)}</td><td>2 MiB S + 128 KiB Conv</td></tr>` +
+      `<tr><td class="name"><span class="tag-mini sa">SA</span>Block-Sparse Attention + HC + MoE</td><td>${saCount} Layer</td><td class="num">${fmtInt(wS)}</td><td class="num">${f32(wS)}</td><td class="num">${fmtInt(wS * saCount)}</td><td>4 KiB/Token KV + 0,5 KiB/Token Indexer</td></tr>` +
+      `<tr><td class="name"><span class="tag-mini ple">PLE</span>PLE-Zweig (nur Layer 1)</td><td>1 Layer</td><td class="num">${fmtInt(PLE_EXTRA_PARAMS)}</td><td class="num">${f32(PLE_EXTRA_PARAMS)}</td><td class="num">${fmtInt(PLE_EXTRA_PARAMS)}</td><td>10×8192 f32 Historie = 320 KiB</td></tr>` +
+      `<tr><td class="name">PLE-Tabelle per_layer_token_embd</td><td>1 Tabelle</td><td class="num">${fmtInt(PLE_TABLE)}</td><td class="num">${fmtBytes(PLE_TABLE * 4)}</td><td class="num">${fmtInt(PLE_TABLE)}</td><td>16 Zeilen = 8 KiB gelesen</td></tr>` +
+      `<tr><td class="name">Token-Embedding + LM-Head + HC-Head</td><td>1 Satz</td><td class="num">${fmtInt(EMBED_PARAMS + LM_HEAD_PARAMS + HC_HEAD_PARAMS)}</td><td class="num">${fmtBytes((EMBED_PARAMS + LM_HEAD_PARAMS + HC_HEAD_PARAMS) * 4)}</td><td class="num">${fmtInt(EMBED_PARAMS + LM_HEAD_PARAMS + HC_HEAD_PARAMS)}</td><td>—</td></tr>` +
+      `<tr class="hl"><td class="name">Summe</td><td>40 Layer</td><td class="num">—</td><td class="num">—</td><td class="num">${fmtInt(GLOBAL_PARAMS)}</td><td>${fmtParams(ACTIVE_PARAMS)} P aktiv/Token</td></tr>` +
+    `</tbody></table></div>` +
+    `<p class="drawer-note" style="margin-top:12px">Quellen: Hyperparameter und Byte-Accounting aus <b>qw4/docs/qwen4exp-arch.md</b> (GGUF <b>Qwen4-35B-A3B-Q4_K_M.gguf</b>, 36.007.915.136 Byte), Operationspfade aus <b>src_qwen4/</b>. Das 3D-Modell zeigt logische Tensoren; im Container können mehrere logische Matrizen in einem Tensor gebündelt sein (z. B. <b>attn_qkv_gate.weight</b> = W_qk | W_v | W_z).</p>`;
+  drawerBody.querySelectorAll('.stack-cell').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const l = Number(btn.dataset.layer);
+      closeDrawer();
+      if ((l % CFG.interval) === CFG.interval - 1) setMode('sa', 'overview');
+      else if (l === CFG.pleLayer) setMode('ple', 'overview');
+      else setMode('gdn', 'overview');
+    });
+  });
+}
+
+const fmtDelta = (n) => (n >= 1e6 ? fmtParams(n) : fmtInt(n));
+function weightTableHtml(mode) {
+  const list = weightNodes.filter((n) => n.data.modes.includes(mode)).sort((a, b) => b.data.params - a.data.params);
+  const rows = list.map((n) => {
+    const d = n.data;
+    return `<tr>` +
+      `<td class="name">${esc(d.title)}<span class="sub">${esc(d.detail)}</span></td>` +
+      `<td class="mono">${esc(d.shape)}</td>` +
+      `<td class="num">${fmtInt(d.params)}</td>` +
+      `<td class="num">${fmtBytes(d.bytesF32)}</td>` +
+      `<td>${esc(d.storage)}${d.readNote ? `<span class="sub">${esc(d.readNote)}</span>` : ''}</td>` +
+      `</tr>`;
+  }).join('');
+  return `<div class="tbl-wrap"><table class="data"><thead><tr><th>Gewicht</th><th>Form</th><th class="num">Parameter</th><th class="num">f32-äquivalent</th><th>Gespeichert / gelesen</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function activationTableHtml(mode, pos) {
+  const acts = modeActivations(mode).map((n) => ({ n, d: n.data }))
+    .sort((a, b) => (b.d.bytesF32 ?? 0) - (a.d.bytesF32 ?? 0));
+  const states = modeStates(mode).map((n) => ({ n, d: nodeData(n) }));
+  const actRows = acts.map(({ n, d }) =>
+    `<tr><td class="name">${esc(d.title)}<span class="sub">${esc(d.detail)}</span></td>` +
+    `<td class="mono">${esc(d.shape)}</td><td class="num">${fmtInt(d.count)}</td><td class="num">${fmtBytes(d.bytesF32)}</td></tr>`
+  ).join('');
+  const stateRows = states.map(({ n, d }) => {
+    const size = (d.metrics && d.metrics[1]) ? d.metrics[1][1] : '';
+    return `<tr class="hl"><td class="name">${esc(d.title)}<span class="sub">${esc((d.detail || '').slice(0, 180))}…</span></td>` +
+      `<td class="mono">${esc(d.shapeText || d.shape || '')}</td><td class="num">${esc(size)}</td><td class="num">—</td></tr>`;
+  }).join('');
+  return `<div class="tbl-wrap"><table class="data"><thead><tr><th>Aktivierung / Zustand</th><th>Form</th><th class="num">Werte</th><th class="num">Größe (f32)</th></tr></thead><tbody>${stateRows}${actRows}</tbody></table></div>`;
+}
+
+function opsTableHtml(mode, pos) {
+  const list = modeOps(mode).map((n) => ({ n, d: n.data, macs: num(n.data.macs, pos) }))
+    .sort((a, b) => (b.macs - a.macs) || a.d.title.localeCompare(b.d.title));
+  const rows = list.map(({ d, macs }) => {
+    const elems = d.elementwise && d.elementwise !== '—' ? `<span class="sub">Elementwise: ${esc(d.elementwise)}</span>` : '';
+    return `<tr${macs > 0 ? '' : ' class="dim"'}>` +
+      `<td class="name">${esc(d.title)}<span class="sub">${esc(d.io || '')}</span>${elems}</td>` +
+      `<td class="mono" style="white-space:pre-wrap">${esc(d.formula || '')}</td>` +
+      `<td class="num">${macs > 0 ? fmtMacs(macs) : '—'}</td>` +
+      `<td class="num">${macs > 0 ? fmtFlops(macs) : '—'}</td></tr>`;
+  }).join('');
+  return `<div class="tbl-wrap"><table class="data"><thead><tr><th>Operation</th><th>Konkrete Rechnung</th><th class="num">MACs / Token</th><th class="num">≈ FLOPs / Token</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function renderSizes() {
+  sheetTitle.textContent = `Größen & Ops · ${MODE_INFO[currentMode].label}`;
+  const sw = sumWeights(currentMode);
+  const macs = sumMacs(currentMode);
+  const activeShare = sw.params ? sw.active / sw.params : 0;
+  const actList = modeActivations(currentMode);
+  const totalActBytes = actList.reduce((a, n) => a + (n.data.bytesF32 ?? 0), 0);
+  drawerBody.innerHTML =
+    `<p class="drawer-note">Aktiver Layer-Typ: <b>${esc(MODE_INFO[currentMode].label)}</b>. Alle Aktivierungen laufen im Engine als <b>f32</b> (4 Byte/Wert); Gewichte sind logische Parameter, ihre tatsächliche Speichergröße hängt vom Quantformat ab. <b>MACs</b> = Multiply-Accumulate (1 MAC = 2 FLOPs); Exp, σ, SiLU, RMSNorm und andere elementweise Rechenschritte stehen in der Formel, sind aber nicht in den MACs enthalten. Position für dynamische Aufwände: <b>${fmtInt(tokenPos)}</b>.</p>` +
+    `<div class="summary-grid">` +
+      `<div class="summary-card"><span>Gewichte / Layer</span><b>${fmtParams(sw.params)} P<br><span style="font-weight:400;color:#93a9bf;font-size:10px">${fmtBytes(sw.bytes)} f32-äquivalent</span></b></div>` +
+      `<div class="summary-card"><span>Pro Token gelesen</span><b>${fmtParams(sw.active)} P<br><span style="font-weight:400;color:#93a9bf;font-size:10px">${pct(activeShare)} der Layer-Gewichte${currentMode === 'ple' ? ' (inkl. 16 PLE-Tabellenzeilen)' : ''}</span></b></div>` +
+      `<div class="summary-card"><span>Rechenlast / Token</span><b>${fmtMacs(macs)} MACs<br><span style="font-weight:400;color:#93a9bf;font-size:10px">≈ ${fmtFlops(macs)}</span></b></div>` +
+      `<div class="summary-card"><span>Aktivierungen / Layer</span><b>${fmtBytes(totalActBytes)} f32<br><span style="font-weight:400;color:#93a9bf;font-size:10px">${actList.length} Tensoren (ohne Zustände) · größter: ${fmtBytes(Math.max(...actList.map((n) => n.data.bytesF32 ?? 0)))}</span></b></div>` +
+    `</div>` +
+    `<h3 class="sec">Gewichte dieses Layer-Typs <small>sortiert nach Parametern</small></h3>${weightTableHtml(currentMode)}` +
+    `<h3 class="sec">Rechenoperationen <small>sortiert nach MACs pro Token bei pos ${fmtInt(tokenPos)}</small></h3>${opsTableHtml(currentMode, tokenPos)}` +
+    `<h3 class="sec">Aktivierungsvektoren &amp; Zustände <small>f32-Größen; Zustände gelb hinterlegt</small></h3>${activationTableHtml(currentMode, tokenPos)}` +
+    `<p class="drawer-note" style="margin-top:12px">Die vollständigen Formeln und I/O-Formen jeder Operation stehen zusätzlich im 3D-Inspektor (Klick auf eine Kugel). Die Größen der Aktivierungen sind exakt (Shape × 4 Byte); bei Zuständen ist die Kontextabhängigkeit angegeben.</p>`;
+}
+
+function renderDrawer(tab) {
+  drawerTab = tab;
+  document.querySelectorAll('.sheet-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  if (tab === 'stack') renderStack();
+  else renderSizes();
+}
+
+function openDrawer(tab) {
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  renderDrawer(tab);
+}
+function closeDrawer() {
+  drawer.classList.remove('open');
+  drawer.setAttribute('aria-hidden', 'true');
+  drawerTab = null;
+}
+document.getElementById('btnStack').addEventListener('click', () => openDrawer('stack'));
+document.getElementById('btnSizes').addEventListener('click', () => openDrawer('sizes'));
+document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+drawer.addEventListener('pointerdown', (e) => { if (e.target === drawer) closeDrawer(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+document.querySelectorAll('.sheet-tab').forEach((b) => {
+  b.addEventListener('click', () => renderDrawer(b.dataset.tab));
+});
+
+// ----------------------------------------------------------- token state ----
+const tokenSlider = document.getElementById('tokenSlider');
+const tokenPosEl = document.getElementById('tokenPos');
+
+function updateTokenUI(pos) {
+  tokenPos = pos;
+  tokenPosEl.textContent = fmtInt(pos);
+  tokenSlider.value = `${pos}`;
+
+  const tok = pos + 1;
+  const nb = blockCount(pos);
+  const sb = selectedBlocks(pos);
+  const nsel = selCount(pos);
+
+  const stateS = nodes.get('stateS');
+  if (stateS) stateS.statusObj.el.textContent = `pos ${fmtInt(pos)} · S ← decay·S + delta·kᵀ · 2 MiB`;
+  const convHist = nodes.get('convHist');
+  if (convHist) {
+    convHist.statusObj.el.textContent = `Fenster ${(pos % CFG.gdnConv) + 1}/${CFG.gdnConv} · 4 Taps · 128 KiB`;
+    convHist.cells.forEach((m, i) => {
+      const active = i === (pos % CFG.gdnConv);
+      m.material.color.setHex(active ? 0xfbbf24 : 0x2dd4bf);
+      m.material.emissive.setHex(active ? 0xf59e0b : 0x0f766e);
+      m.material.emissiveIntensity = active ? 0.42 : 0.14;
+    });
+  }
+
+  const saKV = nodes.get('saKV');
+  if (saKV) saKV.statusObj.el.textContent = `${fmtInt(nsel)} / ${fmtInt(tok)} Tokens gelesen · 4 KiB/Token`;
+  const idxK = nodes.get('idxKCache');
+  if (idxK) idxK.statusObj.el.textContent = `${fmtInt(tok)} Keys · ${fmtBytes(tok * 512)}`;
+  const bk = nodes.get('blockKeys');
+  if (bk) {
+    bk.statusObj.el.textContent = `${fmtInt(nb)} Blöcke · Top-${fmtInt(sb)} → ${fmtInt(nsel)} Tokens`;
+    const frac = nb > 0 ? sb / nb : 1;
+    const chosen = Math.max(1, Math.round(bk.cells.length * frac));
+    bk.cells.forEach((m, i) => {
+      const on = i < chosen;
+      m.material.color.setHex(on ? 0xfbbf24 : 0x7c3aed);
+      m.material.emissive.setHex(on ? 0xf59e0b : 0x6d28d9);
+      m.material.emissiveIntensity = on ? 0.32 : 0.15;
+    });
+  }
+
+  const bs = nodes.get('blockScores');
+  if (bs) {
+    bs.labelObj.el.innerHTML =
+      `<span style="color:${hex(C.idx)}">▣</span> block_scores <b>[${fmtInt(nb)}]</b> ` +
+      `<span class="bytes">· ${fmtBytes(nb * 4)}</span>`;
+    bs.data.dynamic = () => ({
+      shapeText: `[${fmtInt(nb)}] · ${fmtInt(nb)} f32-Werte · ${fmtBytes(nb * 4)}`,
+      metrics: [
+        ['Werte', `${fmtInt(nb)} · f32 (1 Score pro 4-Token-Block)`],
+        ['Größe', fmtBytes(nb * 4)],
+        ['Bei pos', `${fmtInt(pos)} → nb = ⌈${fmtInt(tok)}/4⌉ = ${fmtInt(nb)}`],
+        ['Gescorrt', nb > budgetBlocks ? `ja, alle ${fmtInt(nb)} Blöcke` : 'nein, nb ≤ 512 → alle Blöcke direkt gewählt'],
+      ],
+    });
+  }
+
+  if (selectedKey) {
+    const n = nodes.get(selectedKey);
+    if (n) showInfo(n);
+  }
+  if (drawerTab === 'sizes') renderSizes();
+}
+
+tokenSlider.addEventListener('input', () => updateTokenUI(Number(tokenSlider.value)));
+
+// --------------------------------------------------------------- picking ----
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const tooltip = document.getElementById('tooltip');
+
+function pickAt(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(pickables, false);
+  for (const h of hits) {
+    const key = h.object.userData.nodeKey;
+    const node = key ? nodes.get(key) : null;
+    if (node && node.group.visible) return h.object;
+  }
+  return null;
+}
+
+let down = { x: 0, y: 0, t: 0 };
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  down = { x: e.clientX, y: e.clientY, t: performance.now() };
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+  if (moved < 5 && performance.now() - down.t < 500) {
+    const hit = pickAt(e.clientX, e.clientY);
+    if (hit) selectKey(hit.userData.nodeKey);
+  }
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const hit = pickAt(e.clientX, e.clientY);
+  if (hit) {
+    const key = hit.userData.nodeKey;
+    setHover(key);
+    const node = nodes.get(key);
+    if (node) {
+      const d = nodeData(node);
+      tooltip.style.opacity = '1';
+      tooltip.style.left = `${e.clientX}px`;
+      tooltip.style.top = `${e.clientY}px`;
+      let extra = '';
+      if (d.type === 'operation') {
+        const m = num(d.macs);
+        extra = `<br><span style="color:#94a3b8">${esc((d.formula || '').split('\n')[0])}</span>` +
+          `<br><span style="color:#fcd34d">${m > 0 ? `${fmtMacs(m)} MACs ≈ ${fmtFlops(m)} / Token` : '0 MACs · elementweise'}</span>`;
+      } else if (d.type === 'weight') {
+        extra = `<br><span style="color:#fbbf24">${fmtParams(d.params)} Parameter · ${fmtBytes(d.bytesF32)} f32</span>` +
+          `<br><span style="color:#94a3b8">${esc(d.storage)}</span>`;
+      }
+      tooltip.innerHTML =
+        `<b>${esc(d.title)}</b><br>` +
+        `<span style="color:#67e8f9;font-family:monospace">${esc(d.shapeText || '')}</span>` + extra;
+    }
+  } else {
+    setHover(null);
+    tooltip.style.opacity = '0';
+  }
+});
+renderer.domElement.addEventListener('pointerleave', () => {
+  setHover(null);
+  tooltip.style.opacity = '0';
+});
+
+// ----------------------------------------------------------------- buttons ---
+document.querySelectorAll('#views .mode-btn').forEach((b) => {
+  b.addEventListener('click', () => setMode(b.dataset.mode, 'overview'));
+});
+
+// ----------------------------------------------------------------- startup ---
+const params = new URLSearchParams(location.search);
+const startMode = MODE_INFO[params.get('mode')] ? params.get('mode') : 'gdn';
+const requestedView = params.get('view');
+currentMode = startMode;
+buildViewButtons();
+updateHudStats();
+const allowedStart = MODE_VIEWS[currentMode].map(([k]) => k);
+const startView = allowedStart.includes(requestedView) ? requestedView : 'overview';
+applyView(startView);
+showViewInfo(currentView);
+const startCam = viewCamera(currentView);
+camera.position.copy(startCam.pos);
+controls.target.copy(startCam.target);
+controls.update();
+updateTokenUI(Number(tokenSlider.value));
+
+// ---------------------------------------------------------------- animate ---
+let last = performance.now();
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  if (camGoal) {
+    camera.position.lerp(camGoal.pos, 0.09);
+    controls.target.lerp(camGoal.target, 0.09);
+    if (
+      camera.position.distanceTo(camGoal.pos) < 0.12 &&
+      controls.target.distanceTo(camGoal.target) < 0.12
+    ) {
+      camera.position.copy(camGoal.pos);
+      controls.target.copy(camGoal.target);
+      camGoal = null;
+    }
+  }
+
+  controls.update();
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  labelRenderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
