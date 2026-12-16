@@ -1,0 +1,25 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint n_tok = P(0), pos0 = P(1), hcd = P(2), ngram = P(3);
+    if (idx >= n_tok * hcd) return;
+    uint t = idx / hcd;
+    uint i = idx - t * hcd;
+    float acc = 0.0;
+    for (uint j = 0; j < 4u; j++) {
+        uint lag = j * ngram;
+        int src_t = int(t) - int(lag);
+        float nval;
+        if (src_t >= 0) {
+            nval = F2(uint(src_t) * hcd + i);
+        } else {
+            int old_row = int(lag) - int(t) - 1;
+            if (old_row < 0) old_row = 0;
+            nval = F4(uint(old_row) * hcd + i);
+        }
+        acc += F3(i * 4u + (3u - j)) * nval;
+    }
+    S5(idx, F5(idx) + F1(idx) + siluf(acc));
+}

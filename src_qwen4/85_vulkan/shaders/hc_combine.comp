@@ -1,0 +1,15 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint n_tok = P(0), nembd = P(1), hc = P(2), has_inj = P(3);
+    uint hcd = nembd * hc;
+    if (idx >= n_tok * hcd) return;
+    uint t = idx / hcd;
+    uint r = idx - t * hcd;
+    uint sc = r / nembd;
+    uint i = r - sc * nembd;
+    float w = has_inj != 0u ? F3(t * hc + sc) : 1.0;
+    S1(idx, F1(idx) + w * F2(t * nembd + i));
+}

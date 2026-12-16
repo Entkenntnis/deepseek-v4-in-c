@@ -1,0 +1,13 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= P(0)) return;
+    uint k = P(1);
+    uint e = e1[i];
+    uint pos = atomicAdd(e3[e], 1u);
+    e4[pos] = i / k;
+    S5(pos, F2(i));
+    e6[i] = pos;
+}

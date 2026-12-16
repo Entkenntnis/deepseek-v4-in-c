@@ -2,6 +2,7 @@
 /* q4_main.c - CLI, line protocol and generation loop. */
 #include "q4.h"
 #include "q4_internal.h"
+#include "q4_vk.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -148,7 +149,7 @@ static void on_prefill_layer(void *ud, int layer, int layers,
     p->last_emit = elapsed;
 }
 
-static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
+static void run_generate(q4_state *s, q4_prefix_cache *pc, q4_vk *vk, char *args)
 {
     const q4_model *m = s->m;
     int *tokens = NULL, nt = 0, *eos = NULL, neos = 0;
@@ -240,8 +241,10 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, char *args)
             want = (i + n == nt);
             progress.base = i;
             progress.start = t_prefill;
-            r = q4_prefill_chunk(s, tokens + i, n, want,
-                                 on_prefill_layer, &progress);
+            if (vk) r = q4_vk_prefill_chunk(vk, s, tokens + i, n, want,
+                                             on_prefill_layer, &progress);
+            else r = q4_prefill_chunk(s, tokens + i, n, want,
+                                      on_prefill_layer, &progress);
             if (r != 0) {
                 emit_error("prompt prefill failed at token %d (pos=%d ctx=%d, rc=%d)", i, s->pos, s->ctx, r);
                 free(tokens); free(eos);
@@ -293,6 +296,8 @@ int main(int argc, char **argv)
     q4_model model;
     q4_state *state;
     q4_prefix_cache *prefix_cache = NULL;
+    q4_vk *vk = NULL;
+    int want_vk = 0;
     char *line = NULL;
     size_t cap = 0;
     ssize_t nread;
@@ -304,9 +309,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--prefill-batch") && i + 1 < argc) prefill_batch = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--prefix-cache-dir") && i + 1 < argc) prefix_dir = argv[++i];
         else if (!strcmp(argv[i], "--prefix-cache-slots") && i + 1 < argc) prefix_slots = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--vk-prefill")) want_vk = 1;
         else if (!strcmp(argv[i], "--help")) {
             printf("usage: %s --model <dir-or-gguf> [--ctx N] [--threads N] [--prefill-batch N]"
-                   " [--prefix-cache-dir DIR] [--prefix-cache-slots N]\n", argv[0]);
+                   " [--prefix-cache-dir DIR] [--prefix-cache-slots N] [--vk-prefill]\n", argv[0]);
             return 0;
         }
     }
@@ -334,6 +340,15 @@ int main(int argc, char **argv)
         q4_model_free(&model);
         return 1;
     }
+    if (want_vk) {
+        if (q4_vk_init(&vk, &model, ctx, prefill_batch, err, sizeof(err)) != 0) {
+            fprintf(stderr, "qwen4: Vulkan prefill unavailable: %s\n", err);
+            q4_state_free(state);
+            q4_model_free(&model);
+            return 1;
+        }
+        fprintf(stderr, "qwen4: VK prefill enabled\n");
+    }
     if (prefix_dir && *prefix_dir) {
         prefix_cache = q4_prefix_cache_new(state, prefix_dir, prefix_slots);
         if (!prefix_cache)
@@ -348,7 +363,7 @@ int main(int argc, char **argv)
         p[strcspn(p, "\r\n")] = 0;
         if (!*p) continue;
         if (!strncmp(p, "generate", 8) && (p[8] == ' ' || p[8] == 0)) {
-            run_generate(state, prefix_cache, p + 8);
+            run_generate(state, prefix_cache, vk, p + 8);
         } else if (!strcmp(p, "reset")) {
             q4_state_reset(state);
         } else if (!strcmp(p, "ping")) {
@@ -361,6 +376,7 @@ int main(int argc, char **argv)
     }
     free(line);
     q4_prefix_cache_free(prefix_cache);
+    q4_vk_free(vk);
     q4_state_free(state);
     q4_model_free(&model);
     return 0;

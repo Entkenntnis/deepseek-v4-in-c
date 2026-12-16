@@ -1,0 +1,26 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint ci = gl_GlobalInvocationID.x;
+    uint qk_dim = P(0), v_dim = P(1), ch = P(2), clen = P(3), n_tok = P(4);
+    if (ci >= ch) return;
+    float hist[32];
+    for (uint k = 0; k < clen - 1u; k++)
+        hist[k] = F4(k * ch + ci);
+    for (uint t = 0; t < n_tok; t++) {
+        float cur = ci < qk_dim ? F1(t * qk_dim + ci)
+                                : F2(t * v_dim + (ci - qk_dim));
+        float acc = F3(ci * clen + (clen - 1u)) * cur;
+        for (uint k = 0; k < clen - 1u; k++)
+            acc += F3(ci * clen + k) * hist[clen - 2u - k];
+        float outv = siluf(acc);
+        if (ci < qk_dim) S1(t * qk_dim + ci, outv);
+        else S2(t * v_dim + (ci - qk_dim), outv);
+        for (uint k = clen - 2u; k > 0u; k--)
+            hist[k] = hist[k - 1u];
+        if (clen > 1u) hist[0] = cur;
+    }
+    for (uint k = 0; k < clen - 1u; k++)
+        S4(k * ch + ci, hist[k]);
+}

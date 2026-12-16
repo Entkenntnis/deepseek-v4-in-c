@@ -1,0 +1,18 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint n_tok = P(0), nembd = P(1), hc = P(2);
+    float inv = PF(3);
+    if (idx >= n_tok * nembd) return;
+    uint t = idx / nembd;
+    uint i = idx - t * nembd;
+    uint hcd = nembd * hc;
+    float sum = 0.0;
+    for (uint sc = 0; sc < hc; sc++) {
+        uint o = t * hcd + sc * nembd + i;
+        sum += F1(o) * sigmoidf(F2(o));
+    }
+    S3(idx, sum * inv);
+}

@@ -1,0 +1,81 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+shared float sx[64 * 33];
+shared float sw[32 * 32];
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint lane = tid & 31u;
+    uint warp = tid >> 5u;
+    uint rows = P(0), cols = P(1), n_tok = P(2), type = P(3);
+    uint w_off = P(4), w_row0 = P(5);
+    uint x_stride = P(6), y_stride = P(7);
+    uint x_off = P(8), y_off = P(9);
+    uint t0 = gl_WorkGroupID.x * 64u;
+    uint r0 = gl_WorkGroupID.y * 32u;
+    float a00 = 0.0, a01 = 0.0;
+    float a10 = 0.0, a11 = 0.0;
+    float a20 = 0.0, a21 = 0.0;
+    float a30 = 0.0, a31 = 0.0;
+    uint ntile = n_tok > t0 ? n_tok - t0 : 0u;
+    if (ntile > 64u) ntile = 64u;
+    uint nx = ntile * 32u;
+    bool q1 = ntile > 32u;
+    uint rb = q4_row_bytes(type, cols);
+    for (uint kb = 0; kb < cols; kb += 32u) {
+        for (uint idx = tid; idx < nx; idx += 256u) {
+            uint xt = idx >> 5u;
+            uint xk = idx & 31u;
+            uint t = t0 + xt;
+            float v = 0.0;
+            if (kb + xk < cols)
+                v = F1(x_off + t * x_stride + kb + xk);
+            sx[xt * 33u + xk] = v;
+        }
+        for (uint idx = tid; idx < 1024u; idx += 256u) {
+            uint wr = idx >> 5u;
+            uint wk = idx & 31u;
+            uint r = r0 + wr;
+            float v = 0.0;
+            if (r < rows && kb + wk < cols) {
+                uint base = w_off + (w_row0 + r) * rb;
+                v = decode_w(type, base, kb + wk);
+            }
+            sw[wr * 32u + wk] = v;
+        }
+        barrier();
+        for (uint kk = 0; kk < 32u; kk++) {
+            float x0 = sx[lane * 33u + kk];
+            float w0 = sw[(warp +  0u) * 32u + kk];
+            float w1 = sw[(warp +  8u) * 32u + kk];
+            float w2 = sw[(warp + 16u) * 32u + kk];
+            float w3 = sw[(warp + 24u) * 32u + kk];
+            a00 += x0 * w0; a10 += x0 * w1; a20 += x0 * w2; a30 += x0 * w3;
+            if (q1) {
+                float x1 = sx[(lane + 32u) * 33u + kk];
+                a01 += x1 * w0; a11 += x1 * w1; a21 += x1 * w2; a31 += x1 * w3;
+            }
+        }
+        barrier();
+    }
+    uint tok0 = t0 + lane;
+    uint tok1 = tok0 + 32u;
+    uint row0 = r0 + warp;
+    uint row1 = row0 + 8u, row2 = row0 + 16u, row3 = row0 + 24u;
+    if (row0 < rows) {
+        if (tok0 < n_tok) S2(y_off + tok0 * y_stride + row0, a00);
+        if (tok1 < n_tok) S2(y_off + tok1 * y_stride + row0, a01);
+    }
+    if (row1 < rows) {
+        if (tok0 < n_tok) S2(y_off + tok0 * y_stride + row1, a10);
+        if (tok1 < n_tok) S2(y_off + tok1 * y_stride + row1, a11);
+    }
+    if (row2 < rows) {
+        if (tok0 < n_tok) S2(y_off + tok0 * y_stride + row2, a20);
+        if (tok1 < n_tok) S2(y_off + tok1 * y_stride + row2, a21);
+    }
+    if (row3 < rows) {
+        if (tok0 < n_tok) S2(y_off + tok0 * y_stride + row3, a30);
+        if (tok1 < n_tok) S2(y_off + tok1 * y_stride + row3, a31);
+    }
+}

@@ -1,0 +1,12 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint total = P(0), nembd = P(1);
+    if (idx >= total * nembd) return;
+    uint pos = idx / nembd;
+    uint d = idx - pos * nembd;
+    uint tok = e2[pos];
+    S3(idx, F1(tok * nembd + d));
+}

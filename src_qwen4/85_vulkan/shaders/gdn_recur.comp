@@ -1,0 +1,46 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 128) in;
+shared float sh[128];
+void main() {
+    uint h = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;
+    uint n_tok = P(0), nqk = P(1), nv = P(2), dk = P(3);
+    float eps = PF(4);
+    uint qk_dim = P(5), v_dim = P(6);
+    if (h >= nv || tid >= dk) return;
+    uint qh = h % nqk;
+    uint sbase = h * dk * dk + tid * dk;
+    for (uint t = 0; t < n_tok; t++) {
+        float a_in = F4(t * nv + h) + F6(h);
+        float decay = exp(F7(h) * softplusf(a_in));
+        float beta = sigmoidf(F5(t * nv + h));
+        uint qoff = t * qk_dim + qh * dk;
+        uint koff = t * qk_dim + nqk * dk + qh * dk;
+        float kv = 0.0;
+        for (uint j = 0; j < dk; j++) {
+            float s = F9(sbase + j) * decay;
+            S9(sbase + j, s);
+            kv += s * F1(koff + j);
+        }
+        float delta = (F2(t * v_dim + h * dk + tid) - kv) * beta;
+        float outv = 0.0;
+        for (uint j = 0; j < dk; j++) {
+            float s = F9(sbase + j) + delta * F1(koff + j);
+            S9(sbase + j, s);
+            outv += s * F1(qoff + j);
+        }
+        sh[tid] = outv * outv;
+        barrier();
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (tid < s) sh[tid] += sh[tid + s];
+            barrier();
+        }
+        float inv = inversesqrt(sh[0] / float(dk) + eps);
+        barrier();
+        float z = F3(t * v_dim + h * dk + tid);
+        float o = outv * inv * F8(tid) * sigmoidf(z);
+        S10(t * v_dim + h * dk + tid, o);
+        barrier();
+    }
+}

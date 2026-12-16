@@ -1,0 +1,39 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 128) in;
+shared float sh[128];
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint n_tok = P(0), nqk = P(1), dk = P(2), qk_dim = P(3);
+    float qscale = PF(4), eps = PF(5);
+    if (t >= n_tok || gl_LocalInvocationID.x >= dk) return;
+    uint tid = gl_LocalInvocationID.x;
+    float shv;
+    for (uint h = 0; h < nqk; h++) {
+        uint off = t * qk_dim + h * dk;
+        float v = F1(off + tid);
+        shv = v * v;
+        sh[tid] = shv;
+        barrier();
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (tid < s) sh[tid] += sh[tid + s];
+            barrier();
+        }
+        float inv = qscale * inversesqrt(sh[0] + eps);
+        barrier();
+        S1(off + tid, F1(off + tid) * inv);
+        barrier();
+        off = t * qk_dim + nqk * dk + h * dk;
+        v = F1(off + tid);
+        sh[tid] = v * v;
+        barrier();
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (tid < s) sh[tid] += sh[tid + s];
+            barrier();
+        }
+        inv = inversesqrt(sh[0] + eps);
+        barrier();
+        S1(off + tid, F1(off + tid) * inv);
+        barrier();
+    }
+}

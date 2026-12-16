@@ -1,0 +1,17 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint n_tok = P(0), hcd = P(1), phist = P(2);
+    if (i >= hcd) return;
+    float oldv[10];
+    for (uint r = 0; r < phist && r < 10u; r++)
+        oldv[r] = F1(r * hcd + i);
+    for (uint r = 0; r < phist && r < 10u; r++) {
+        float nv;
+        if (r < n_tok) nv = F2((n_tok - 1u - r) * hcd + i);
+        else nv = oldv[r - n_tok < 10u ? r - n_tok : 0u];
+        S1(r * hcd + i, nv);
+    }
+}

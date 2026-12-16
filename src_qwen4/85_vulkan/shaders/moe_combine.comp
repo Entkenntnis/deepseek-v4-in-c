@@ -1,0 +1,17 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint n_tok = P(0), nembd = P(1), k = P(2);
+    if (idx >= n_tok * nembd) return;
+    uint t = idx / nembd;
+    uint d = idx - t * nembd;
+    float v = F1(idx);
+    for (uint j = 0; j < k; j++) {
+        uint slot = t * k + j;
+        uint pos = e4[slot];
+        v += F3(slot) * F2(pos * nembd + d);
+    }
+    S1(idx, v);
+}

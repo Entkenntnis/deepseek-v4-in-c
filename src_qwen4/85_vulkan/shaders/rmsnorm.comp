@@ -1,0 +1,31 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 128) in;
+shared float sh[128];
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.x;
+    uint len = P(0);
+    float eps = PF(1);
+    uint in_off = P(2), out_off = P(3), has_w = P(4), w_mod = P(5);
+    float ss = 0.0;
+    uint base_in = in_off + row * len;
+    for (uint i = tid; i < len; i += 128u) {
+        float v = F1(base_in + i);
+        ss += v * v;
+    }
+    sh[tid] = ss;
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+        if (tid < s) sh[tid] += sh[tid + s];
+        barrier();
+    }
+    float inv = inversesqrt(sh[0] / float(len) + eps);
+    barrier();
+    uint base_out = out_off + row * len;
+    for (uint i = tid; i < len; i += 128u) {
+        float v = F1(base_in + i) * inv;
+        if (has_w != 0u) v *= F2((w_mod != 0u ? (row % w_mod) : 0u) * len + i);
+        S3(base_out + i, v);
+    }
+}

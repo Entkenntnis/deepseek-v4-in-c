@@ -1,0 +1,15 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint n_tok = P(0), nheads = P(1), head_dim = P(2), rowbytes = P(3);
+    if (t >= n_tok) return;
+    uint total = nheads * head_dim;
+    for (uint idx = gl_LocalInvocationID.x; idx < total; idx += 256u) {
+        uint hi = idx / head_dim;
+        uint d = idx - hi * head_dim;
+        uint base = (t * nheads + hi) * rowbytes;
+        S1(t * total + idx, decode_w(20u, base, d));
+    }
+}

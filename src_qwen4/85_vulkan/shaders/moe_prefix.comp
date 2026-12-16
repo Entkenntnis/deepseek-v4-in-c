@@ -1,0 +1,14 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 1) in;
+void main() {
+    uint ne = P(0);
+    uint acc = 0u;
+    for (uint e = 0; e < ne; e++) {
+        uint cnt = e1[e];
+        e2[e] = acc;
+        e3[e] = acc;
+        acc += cnt;
+    }
+    e2[ne] = acc;
+}

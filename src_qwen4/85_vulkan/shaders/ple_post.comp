@@ -1,0 +1,64 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+shared float sh[256];
+shared float tmp[2048];
+float red256(float v) {
+    uint tid = gl_LocalInvocationID.x;
+    sh[tid] = v;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) sh[tid] += sh[tid + s];
+        barrier();
+    }
+    float r = sh[0];
+    barrier();
+    return r;
+}
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint nembd = P(0), hc = P(1);
+    float eps = PF(2);
+    if (t >= P(3)) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint hcd = nembd * hc;
+    for (uint st = 0; st < hc; st++) {
+        uint pt = st * nembd;
+        float ssk = 0.0, ssr = 0.0;
+        for (uint d = tid; d < nembd; d += 256u) {
+            float pk = F1(t * hcd + pt + d);
+            float rv = F3(t * hcd + pt + d);
+            ssk += pk * pk;
+            ssr += rv * rv;
+        }
+        float sk = red256(ssk);
+        float sr = red256(ssr);
+        float invk = inversesqrt(sk / float(nembd) + eps);
+        float invr = inversesqrt(sr / float(nembd) + eps);
+        float dot = 0.0;
+        for (uint d = tid; d < nembd; d += 256u) {
+            float nval = F1(t * hcd + pt + d) * invk * F4(pt + d);
+            float qval = F3(t * hcd + pt + d) * invr * F5(pt + d);
+            dot += nval * qval;
+        }
+        dot = red256(dot);
+        dot = dot / sqrt(float(nembd));
+        float mag = abs(dot);
+        if (mag < 1e-6) mag = 1e-6;
+        float g = sqrt(mag);
+        g = sigmoidf(dot < 0.0 ? -g : g);
+        float ssg = 0.0;
+        for (uint d = tid; d < nembd; d += 256u) {
+            float gv = g * F2(t * nembd + d);
+            tmp[d] = gv;
+            ssg += gv * gv;
+        }
+        ssg = red256(ssg);
+        float invg = inversesqrt(ssg / float(nembd) + eps);
+        for (uint d = tid; d < nembd; d += 256u) {
+            float gv = tmp[d];
+            S8(t * hcd + pt + d, gv);
+            S7(t * hcd + pt + d, gv * invg * F6(pt + d));
+        }
+    }
+}

@@ -1,0 +1,87 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+shared float sh[256];
+float red256(float v) {
+    uint tid = gl_LocalInvocationID.x;
+    sh[tid] = v;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) sh[tid] += sh[tid + s];
+        barrier();
+    }
+    float r = sh[0];
+    barrier();
+    return r;
+}
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint pos0 = P(0), n_tok = P(1), hd = P(2), kvd = P(3);
+    uint q_heads = P(4), kv_heads = P(5), idx_heads = P(6), idim = P(7);
+    uint rope_dim = P(8);
+    float eps = PF(9);
+    if (t >= n_tok) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint pos = pos0 + t;
+    uint rh = rope_dim / 2u;
+    uint sqrow = t * (2u * q_heads * hd);
+    for (uint h = 0; h < q_heads; h++) {
+        uint base = sqrow + h * 2u * hd;
+        float v = tid < hd ? F1(base + tid) : 0.0;
+        float ss = red256(v * v);
+        float inv = inversesqrt(ss / float(hd) + eps);
+        if (tid < hd) S1(base + tid, v * inv * F6(tid));
+        barrier();
+        if (tid < rh) {
+            float a = F1(base + tid);
+            float b = F1(base + tid + rh);
+            float ang = float(pos) * F13(tid);
+            float cs = cos(ang), sn = sin(ang);
+            S1(base + tid, a * cs - b * sn);
+            S1(base + tid + rh, a * sn + b * cs);
+        }
+        barrier();
+    }
+    uint krow = t * kvd;
+    for (uint h = 0; h < kv_heads; h++) {
+        uint base = krow + h * hd;
+        float v = tid < hd ? F2(base + tid) : 0.0;
+        float ss = red256(v * v);
+        float inv = inversesqrt(ss / float(hd) + eps);
+        if (tid < hd) S2(base + tid, v * inv * F7(tid));
+        barrier();
+        if (tid < rh) {
+            float a = F2(base + tid);
+            float b = F2(base + tid + rh);
+            float ang = float(pos) * F13(tid);
+            float cs = cos(ang), sn = sin(ang);
+            S2(base + tid, a * cs - b * sn);
+            S2(base + tid + rh, a * sn + b * cs);
+        }
+        barrier();
+        if (tid < hd)
+            S10(pos * kvd + h * hd + tid, F2(base + tid));
+        barrier();
+    }
+    for (uint d = tid; d < kvd; d += 256u)
+        S11(pos * kvd + d, F3(krow + d));
+    for (uint h = 0; h < idx_heads; h++) {
+        uint base = t * (idx_heads * idim) + h * idim;
+        float v = tid < idim ? F4(base + tid) : 0.0;
+        float ss = red256(v * v);
+        float inv = inversesqrt(ss / float(idim) + eps);
+        if (tid < idim) S4(base + tid, v * inv * F8(tid));
+        barrier();
+        if (tid < rh) {
+            float a = F4(base + tid);
+            float b = F4(base + tid + rh);
+            float ang = float(pos) * F13(tid);
+            float cs = cos(ang), sn = sin(ang);
+            S4(base + tid, a * cs - b * sn);
+            S4(base + tid + rh, a * sn + b * cs);
+        }
+        barrier();
+    }
+    for (uint d = tid; d < idim; d += 256u)
+        S12(pos * idim + d, F5(t * idim + d));
+}

@@ -1,0 +1,75 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+shared float sh[256];
+float dot_group(float partial, uint hg, uint lane) {
+    uint base = hg * 32u;
+    sh[base + lane] = partial;
+    barrier();
+    for (uint stride = 16u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) sh[base + lane] += sh[base + lane + stride];
+        barrier();
+    }
+    float r = sh[base];
+    barrier();
+    return r;
+}
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint kh = gl_WorkGroupID.y;
+    uint pos0 = P(0), n_tok = P(1), hd = P(2), kvd = P(3);
+    uint q_heads = P(4), group = P(6), block = P(7), budget = P(8);
+    float scale = PF(9);
+    if (t >= n_tok) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint hg = tid / 32u;
+    uint lane = tid - hg * 32u;
+    uint qhead = kh * group + hg;
+    if (hg >= group || qhead >= q_heads) return;
+    uint pos = pos0 + t;
+    uint nb = (pos + block) / block;
+    uint nseg = nb <= budget ? nb : budget;
+    float m = -1e30;
+    float l = 0.0;
+    float acc[8];
+    for (uint j = 0; j < 8u; j++) acc[j] = 0.0;
+    uint dbase = lane * 8u;
+    uint qbase = t * (2u * q_heads * hd) + qhead * 2u * hd;
+    for (uint seg = 0; seg < nseg; seg++) {
+        uint b = nb <= budget ? seg : e4[t * budget + seg];
+        uint t0 = b * block;
+        uint t1 = t0 + block;
+        if (t1 > pos + 1u) t1 = pos + 1u;
+        for (uint tok = t0; tok < t1; tok++) {
+            float partial = 0.0;
+            for (uint j = 0; j < 8u; j++) {
+                uint d = dbase + j;
+                partial += F1(qbase + d) * F2(tok * kvd + kh * hd + d);
+            }
+            float score = dot_group(partial, hg, lane) * scale;
+            if (score > m) {
+                float alpha = exp(m - score);
+                l = l * alpha + 1.0;
+                for (uint j = 0; j < 8u; j++) {
+                    uint d = dbase + j;
+                    acc[j] = acc[j] * alpha + F3(tok * kvd + kh * hd + d);
+                }
+                m = score;
+            } else {
+                float w = exp(score - m);
+                l += w;
+                for (uint j = 0; j < 8u; j++) {
+                    uint d = dbase + j;
+                    acc[j] += w * F3(tok * kvd + kh * hd + d);
+                }
+            }
+        }
+    }
+    float invl = l > 0.0 ? 1.0 / l : 0.0;
+    uint obase = t * (q_heads * hd) + qhead * hd;
+    for (uint j = 0; j < 8u; j++) {
+        uint d = dbase + j;
+        float g = sigmoidf(F1(qbase + hd + d));
+        S5(obase + d, acc[j] * invl * g);
+    }
+}

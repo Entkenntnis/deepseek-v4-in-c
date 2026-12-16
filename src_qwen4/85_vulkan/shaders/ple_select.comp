@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "q4_common.glsl"
+layout(local_size_x = 32) in;
+uint64_t meta64(uint w) { return uint64_t(e6[w]) | (uint64_t(e6[w + 1u]) << 32); }
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;
+    uint pos0 = P(0), n_tok = P(1), ngram = P(2), per = P(3);
+    uint nheads = P(5), eos = P(8), table_rows = P(9);
+    if (t >= n_tok || tid >= nheads || tid >= 16u) return;
+    uint pos = pos0 + t;
+    int prev = -1;
+    for (uint i = 0; i < pos; i++)
+        if (e7[i] == eos) prev = int(i);
+    uint hi = tid;
+    uint n = 2u + hi / per;
+    int64_t mixed = int64_t(0);
+    for (uint j = 0; j < n; j++) {
+        int src = int(pos) - int(j);
+        uint tok = (src < 0 || (j > 0u && src <= prev)) ? eos : e7[src];
+        uint64_t h64 = uint64_t(tok) * meta64(2u * j);
+        if (j == 0u) mixed = int64_t(h64);
+        else mixed = mixed ^ int64_t(h64);
+    }
+    uint64_t sz = meta64(144u + 2u * hi);
+    int row = -1;
+    if (sz != uint64_t(0)) {
+        int64_t szi = int64_t(sz);
+        int64_t r = mixed % szi;
+        if (r < 0) r += szi;
+        int64_t rr = int64_t(meta64(16u + 2u * hi)) + r;
+        if (rr >= 0 && rr < int64_t(table_rows)) row = int(rr);
+    }
+    e8[t * nheads + hi] = uint(row);
+}

@@ -1,0 +1,33 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    uint n_tok = P(0), ne = P(1), k = P(2);
+    if (t >= n_tok) return;
+    float mx = -1e30;
+    for (uint i = 0; i < ne; i++) {
+        float v = F1(t * ne + i);
+        if (v > mx) mx = v;
+    }
+    float sum = 0.0;
+    for (uint i = 0; i < ne; i++) sum += exp(F1(t * ne + i) - mx);
+    if (sum <= 0.0) sum = 1.0;
+    float tw[32];
+    uint te[32];
+    for (uint i = 0; i < k && i < 32u; i++) { tw[i] = -1.0; te[i] = ne > 0u ? i % ne : 0u; }
+    for (uint e = 0; e < ne; e++) {
+        float p = exp(F1(t * ne + e) - mx) / sum;
+        uint worst = 0u;
+        for (uint i = 1u; i < k && i < 32u; i++)
+            if (tw[i] < tw[worst]) worst = i;
+        if (p > tw[worst]) { tw[worst] = p; te[worst] = e; }
+    }
+    float tot = 0.0;
+    for (uint i = 0; i < k && i < 32u; i++) tot += tw[i];
+    if (tot <= 0.0) tot = 1.0;
+    for (uint i = 0; i < k && i < 32u; i++) {
+        e2[t * k + i] = te[i];
+        S3(t * k + i, tw[i] / tot);
+    }
+}

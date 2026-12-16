@@ -1,0 +1,17 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint n_tok = P(0), rank = P(1), hc = P(2);
+    float inv = PF(3);
+    uint stride = rank + hc;
+    if (idx >= n_tok * stride) return;
+    uint t = idx / stride;
+    uint i = idx - t * stride;
+    if (i < rank) {
+        S1(idx, siluf(F1(idx) * inv));
+    } else if (i < stride) {
+        S2(t * hc + (i - rank), 2.0 * sigmoidf(F1(idx) * inv));
+    }
+}

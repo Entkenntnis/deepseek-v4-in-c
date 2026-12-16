@@ -1,0 +1,23 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 128) in;
+shared float sh[128];
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint n_tok = P(0), nembd = P(1);
+    if (t >= n_tok) return;
+    uint tid = gl_LocalInvocationID.x;
+    float ss = 0.0;
+    for (uint i = tid; i < nembd; i += 128u)
+        ss += F1(t * nembd + i) * F2(i);
+    sh[tid] = ss;
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+        if (tid < s) sh[tid] += sh[tid + s];
+        barrier();
+    }
+    float g = sigmoidf(sh[0]);
+    barrier();
+    for (uint i = tid; i < nembd; i += 128u)
+        S3(t * nembd + i, F3(t * nembd + i) * g);
+}

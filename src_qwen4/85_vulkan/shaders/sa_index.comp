@@ -1,0 +1,58 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 1) in;
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    uint pos0 = P(0), n_tok = P(1), idx_heads = P(2), idim = P(3);
+    uint block = P(4), budget = P(5);
+    float inv_sqrt = PF(6);
+    if (t >= n_tok) return;
+    uint pos = pos0 + t;
+    uint nb = (pos + block) / block;
+    uint selbase = t * budget;
+    if (nb <= budget) {
+        for (uint b = 0; b < nb; b++) e3[selbase + b] = b;
+        return;
+    }
+    uint cap = budget - 1u;
+    uint hbase = t * (budget + 4u);
+    uint hn = 0u;
+    if (cap > 0u) {
+        for (uint b = 0; b < nb - 1u; b++) {
+            float sc = 0.0;
+            for (uint h = 0; h < idx_heads; h++) {
+                uint qo = t * (idx_heads * idim) + h * idim;
+                uint ko = b * idim;
+                for (uint d = 0; d < idim; d++)
+                    sc += F1(qo + d) * F2(ko + d);
+            }
+            sc *= inv_sqrt;
+            if (hn < cap) {
+                uint i = hn++;
+                e4[hbase + i] = floatBitsToUint(sc);
+                e5[hbase + i] = b;
+                while (i > 0u) {
+                    uint p = (i - 1u) / 2u;
+                    if (F4(hbase + p) <= F4(hbase + i)) break;
+                    float ts = F4(hbase + p); S4(hbase + p, F4(hbase + i)); S4(hbase + i, ts);
+                    uint ti = e5[hbase + p]; e5[hbase + p] = e5[hbase + i]; e5[hbase + i] = ti;
+                    i = p;
+                }
+            } else if (sc > F4(hbase)) {
+                S4(hbase, sc); e5[hbase] = b;
+                uint i = 0u;
+                for (;;) {
+                    uint a = 2u * i + 1u, c = 2u * i + 2u, sm = i;
+                    if (a < hn && F4(hbase + a) < F4(hbase + sm)) sm = a;
+                    if (c < hn && F4(hbase + c) < F4(hbase + sm)) sm = c;
+                    if (sm == i) break;
+                    float ts = F4(hbase + sm); S4(hbase + sm, F4(hbase + i)); S4(hbase + i, ts);
+                    uint ti = e5[hbase + sm]; e5[hbase + sm] = e5[hbase + i]; e5[hbase + i] = ti;
+                    i = sm;
+                }
+            }
+        }
+    }
+    for (uint i = 0; i < hn; i++) e3[selbase + i] = e5[hbase + i];
+    e3[selbase + hn] = nb - 1u;
+}

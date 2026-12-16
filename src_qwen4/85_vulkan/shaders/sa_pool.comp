@@ -1,0 +1,38 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 128) in;
+shared float sh[128];
+void main() {
+    uint b = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;
+    uint closed_nb = P(0), idim = P(1), block = P(2), rope_dim = P(3);
+    float eps = PF(4);
+    if (b >= closed_nb || tid >= idim) return;
+    if (e3[b] != 0u) return;
+    float v = 0.0;
+    for (uint tt = 0; tt < block; tt++)
+        v += F1((b * block + tt) * idim + tid);
+    v /= float(block);
+    sh[tid] = v * v;
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+        if (tid < s) sh[tid] += sh[tid + s];
+        barrier();
+    }
+    float inv = inversesqrt(sh[0] / float(idim) + eps);
+    barrier();
+    S2(b * idim + tid, v * inv * F4(tid));
+    barrier();
+    uint rh = rope_dim / 2u;
+    if (tid < rh) {
+        uint base = b * idim;
+        float a = F2(base + tid);
+        float c = F2(base + tid + rh);
+        float ang = float(b * block) * F5(tid);
+        float cs = cos(ang), sn = sin(ang);
+        S2(base + tid, a * cs - c * sn);
+        S2(base + tid + rh, a * sn + c * cs);
+    }
+    barrier();
+    if (tid == 0u) e3[b] = 1u;
+}
