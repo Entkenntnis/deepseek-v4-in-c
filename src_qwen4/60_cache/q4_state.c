@@ -79,6 +79,15 @@ q4_state *q4_state_new(const q4_model *m, int ctx, int threads, int prefill_batc
     s->bscores = (float *)xzalloc((size_t)(ctx / block + 4), 4);
     s->hmx = (float *)xzalloc((size_t)c->q_heads, 4);
     s->hsum = (float *)xzalloc((size_t)c->q_heads, 4);
+    s->sa_dgroup = c->q_heads / (c->kv_heads ? c->kv_heads : 1);
+    if (s->sa_dgroup < 1) s->sa_dgroup = 1;
+    s->sa_dntiles = (ctx + Q4_ATTN_TILE - 1) / Q4_ATTN_TILE;
+    s->sa_dntasks = c->kv_heads * s->sa_dntiles;
+    s->sa_dpart = (float *)xzalloc((size_t)s->sa_dntasks *
+                                   (size_t)s->sa_dgroup * (size_t)c->head_dim, 4);
+    s->sa_dm = (float *)xzalloc((size_t)s->sa_dntasks * (size_t)s->sa_dgroup, 4);
+    s->sa_dl = (float *)xzalloc((size_t)s->sa_dntasks * (size_t)s->sa_dgroup, 4);
+    if (!s->sa_dpart || !s->sa_dm || !s->sa_dl) goto oom;
     s->inv_freq = (float *)xzalloc((size_t)(c->rope_dim / 2 + 1), 4);
     for (int i = 0; i < c->rope_dim / 2; i++)
         s->inv_freq[i] = (float)pow((double)c->rope_theta, -2.0 * (double)i / (double)c->rope_dim);
@@ -213,6 +222,7 @@ void q4_state_free(q4_state *s)
     free(s->res); free(s->inject); free(s->hc_scratch);
     free(s->scores_h); free(s->sel); free(s->selblk); free(s->bscores); free(s->sa_heap);
     free(s->hmx); free(s->hsum); free(s->inv_freq);
+    free(s->sa_dpart); free(s->sa_dm); free(s->sa_dl);
     free(s->ple_emb); free(s->ple_k); free(s->ple_n); free(s->ple_q);
     free(s->ple_v); free(s->ple_g); free(s->ple_hist);
     free(s->b_res); free(s->b_xn); free(s->b_inject);

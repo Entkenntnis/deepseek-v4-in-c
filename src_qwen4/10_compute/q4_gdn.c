@@ -233,26 +233,70 @@ void q4_gdn_recur_batch(q4_state *s, int l, int n_tok)
     int t, h, i;
     const float qscale = 1.0f / q4_sqrtf((float)dk);
 
-    for (t = 0; t < n_tok; t++) {
-        const float *gqk = s->b_gqk + (size_t)t * qk_dim;
-        const float *gv = s->b_gv + (size_t)t * v_dim;
-        float *comb = s->comb;
-        memcpy(comb, gqk, (size_t)qk_dim * 4);
-        memcpy(comb + qk_dim, gv, (size_t)v_dim * 4);
-        memmove(gc->conv + ch, gc->conv,
-                (size_t)(clen - 1) * (size_t)ch * sizeof(float));
-        memcpy(gc->conv, comb, (size_t)ch * sizeof(float));
-        for (i = 0; i < ch; i++) {
-            float acc = 0.0f;
-            const float *w = L->conv_w + (size_t)i * (size_t)clen;
-            int j;
-            for (j = 0; j < clen; j++)
-                acc += w[j] * gc->conv[(size_t)(clen - 1 - j) * (size_t)ch + (size_t)i];
-            comb[i] = q4_silu(acc);
+    /* Channels are independent across the chunk. Process blocks of channels
+     * in parallel, keeping each block's short history local; token-inner over
+     * a contiguous channel block keeps the b_gqk/b_gv accesses sequential. */
+    if (clen <= 32) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int cb = 0; cb < ch; cb += 64) {
+            float hist[64][32];
+            int bn = ch - cb < 64 ? ch - cb : 64;
+            int k, j;
+            for (j = 0; j < bn; j++)
+                for (k = 0; k < clen - 1; k++)
+                    hist[j][k] = gc->conv[(size_t)k * (size_t)ch + (size_t)(cb + j)];
+            for (t = 0; t < n_tok; t++) {
+                for (j = 0; j < bn; j++) {
+                    int ci = cb + j;
+                    const float *w = L->conv_w + (size_t)ci * (size_t)clen;
+                    float cur = ci < qk_dim
+                        ? s->b_gqk[(size_t)t * (size_t)qk_dim + (size_t)ci]
+                        : s->b_gv[(size_t)t * (size_t)v_dim + (size_t)(ci - qk_dim)];
+                    float acc = w[clen - 1] * cur;
+                    for (k = 0; k < clen - 1; k++)
+                        acc += w[k] * hist[j][clen - 2 - k];
+                    acc = q4_silu(acc);
+                    if (ci < qk_dim)
+                        s->b_gqk[(size_t)t * (size_t)qk_dim + (size_t)ci] = acc;
+                    else
+                        s->b_gv[(size_t)t * (size_t)v_dim + (size_t)(ci - qk_dim)] = acc;
+                    for (k = clen - 2; k > 0; k--) hist[j][k] = hist[j][k - 1];
+                    if (clen > 1) hist[j][0] = cur;
+                }
+            }
+            for (j = 0; j < bn; j++)
+                for (k = 0; k < clen - 1; k++)
+                    gc->conv[(size_t)k * (size_t)ch + (size_t)(cb + j)] = hist[j][k];
         }
-        memcpy(s->b_gqk + (size_t)t * qk_dim, comb, (size_t)qk_dim * 4);
-        memcpy(s->b_gv + (size_t)t * v_dim, comb + qk_dim, (size_t)v_dim * 4);
+    } else {
+        for (t = 0; t < n_tok; t++) {
+            const float *gqk = s->b_gqk + (size_t)t * qk_dim;
+            const float *gv = s->b_gv + (size_t)t * v_dim;
+            float *comb = s->comb;
+            memcpy(comb, gqk, (size_t)qk_dim * 4);
+            memcpy(comb + qk_dim, gv, (size_t)v_dim * 4);
+            memmove(gc->conv + ch, gc->conv,
+                    (size_t)(clen - 1) * (size_t)ch * sizeof(float));
+            memcpy(gc->conv, comb, (size_t)ch * sizeof(float));
+            for (i = 0; i < ch; i++) {
+                float acc = 0.0f;
+                const float *w = L->conv_w + (size_t)i * (size_t)clen;
+                int j;
+                for (j = 0; j < clen; j++)
+                    acc += w[j] * gc->conv[(size_t)(clen - 1 - j) * (size_t)ch + (size_t)i];
+                comb[i] = q4_silu(acc);
+            }
+            memcpy(s->b_gqk + (size_t)t * qk_dim, comb, (size_t)qk_dim * 4);
+            memcpy(s->b_gv + (size_t)t * v_dim, comb + qk_dim, (size_t)v_dim * 4);
+        }
+    }
 
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (t = 0; t < n_tok; t++) {
         for (h = 0; h < nqk; h++) {
             float *qv = s->b_gqk + (size_t)t * qk_dim + (size_t)h * dk;
             float *kv = s->b_gqk + (size_t)t * qk_dim + (size_t)(nqk * dk)
@@ -261,7 +305,8 @@ void q4_gdn_recur_batch(q4_state *s, int l, int n_tok)
             float nk = q4_dotf(kv, kv, dk);
             float iq = qscale / q4_sqrtf(nq + c->rms_eps);
             float ik = 1.0f / q4_sqrtf(nk + c->rms_eps);
-            for (i = 0; i < dk; i++) { qv[i] *= iq; kv[i] *= ik; }
+            int ii;
+            for (ii = 0; ii < dk; ii++) { qv[ii] *= iq; kv[ii] *= ik; }
         }
     }
 
@@ -284,12 +329,21 @@ void q4_gdn_recur_batch(q4_state *s, int l, int n_tok)
             if (L->dt_bias) a_in += L->dt_bias[h];
             decay = q4_expf(L->alog[h] * q4_softplus(a_in));
             beta = q4_sigmoid(s->b_gb[(size_t)tt * nv + h]);
-            for (ii = 0; ii < dk * dk; ii++) S[ii] *= decay;
-            for (ii = 0; ii < dk; ii++) {
-                float kv_ = q4_dotf(S + (size_t)ii * dk, k, dk);
-                float delta = (v[ii] - kv_) * beta;
-                q4_vec_axpy(S + (size_t)ii * dk, delta, k, dk);
-                out[ii] = q4_dotf(S + (size_t)ii * dk, q, dk);
+#if defined(__AVX2__)
+            if ((dk & 31) == 0) {
+                for (ii = 0; ii < dk; ii++)
+                    q4_gdn_row_step(S + (size_t)ii * (size_t)dk, k, q, dk,
+                                    decay, beta, v[ii], &out[ii]);
+            } else
+#endif
+            {
+                for (ii = 0; ii < dk * dk; ii++) S[ii] *= decay;
+                for (ii = 0; ii < dk; ii++) {
+                    float kv_ = q4_dotf(S + (size_t)ii * dk, k, dk);
+                    float delta = (v[ii] - kv_) * beta;
+                    q4_vec_axpy(S + (size_t)ii * dk, delta, k, dk);
+                    out[ii] = q4_dotf(S + (size_t)ii * dk, q, dk);
+                }
             }
             if (L->gdn_norm) {
                 float ss = q4_dotf(out, out, dk);

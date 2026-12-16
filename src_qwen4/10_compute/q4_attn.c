@@ -73,6 +73,101 @@ void q4_sa_forward(q4_state *s, int l)
     { Q4P_T0(); q4_matvec(s->proj, &L->wo, s->so); Q4P_ADD(Q4P_SA_OUT); }
 }
 
+/* Tiled GQA attention. Parallelise over KV head and token tiles so each K/V
+ * row is read once and a task keeps the whole GQA group's scores in L1.
+ * Partial softmaxes are merged after the parallel loop. `tokens == NULL` means
+ * the contiguous dense range [0, ntokens); otherwise it is a sorted selection. */
+static int sa_attend_tiled(q4_state *s, int l, const int *tokens, int ntokens)
+{
+    const q4_cfg *c = &s->m->cfg;
+    q4_sa_cache *sc = &s->sa[l];
+    int hd = c->head_dim;
+    int kvd = c->kv_heads * hd;
+    int group = s->sa_dgroup;
+    int ntiles = (ntokens + Q4_ATTN_TILE - 1) / Q4_ATTN_TILE;
+    int ntasks = c->kv_heads * ntiles;
+    int m_used = s->sa_dntiles;
+    float scale = 1.0f / q4_sqrtf((float)hd);
+    int task, h, ti, g, d;
+
+    if (group > 16 || c->kv_heads < 1 || ntiles > m_used) return 0;
+#pragma omp parallel for schedule(static)
+    for (task = 0; task < ntasks; task++) {
+        int kh = task / ntiles;
+        int tile = task - kh * ntiles;
+        int i0 = tile * Q4_ATTN_TILE;
+        int i1 = i0 + Q4_ATTN_TILE;
+        int i, j;
+        float scores[16 * Q4_ATTN_TILE];
+        float mx[16], sum[16];
+        float *acc = s->sa_dpart +
+                     ((size_t)kh * (size_t)m_used + (size_t)tile) *
+                     (size_t)group * (size_t)hd;
+        if (i1 > ntokens) i1 = ntokens;
+        for (g = 0; g < group; g++) { mx[g] = -1e30f; sum[g] = 0.0f; }
+        for (i = i0; i < i1; i++) {
+            int tok = tokens ? tokens[i] : i;
+            const float *kr = sc->k + (size_t)tok * (size_t)kvd +
+                              (size_t)kh * (size_t)hd;
+            for (g = 0; g < group; g++) {
+                const float *q = s->sq +
+                    ((size_t)kh * (size_t)group + (size_t)g) * (size_t)hd;
+                float v = q4_dotf(q, kr, hd) * scale;
+                scores[g * Q4_ATTN_TILE + (i - i0)] = v;
+                if (v > mx[g]) mx[g] = v;
+            }
+        }
+        for (g = 0; g < group; g++) {
+            float *o = acc + (size_t)g * (size_t)hd;
+            for (j = 0; j < hd; j++) o[j] = 0.0f;
+            for (i = i0; i < i1; i++) {
+                float e = q4_expf(scores[g * Q4_ATTN_TILE + (i - i0)] - mx[g]);
+                scores[g * Q4_ATTN_TILE + (i - i0)] = e;
+                sum[g] += e;
+            }
+            for (i = i0; i < i1; i++) {
+                int tok = tokens ? tokens[i] : i;
+                float w = scores[g * Q4_ATTN_TILE + (i - i0)];
+                const float *vv = sc->v + (size_t)tok * (size_t)kvd +
+                                  (size_t)kh * (size_t)hd;
+                for (j = 0; j < hd; j++) o[j] += w * vv[j];
+            }
+            s->sa_dm[((size_t)kh * (size_t)m_used + (size_t)tile) *
+                     (size_t)group + (size_t)g] = mx[g];
+            s->sa_dl[((size_t)kh * (size_t)m_used + (size_t)tile) *
+                     (size_t)group + (size_t)g] = sum[g];
+        }
+    }
+
+    for (h = 0; h < c->q_heads; h++) {
+        int kh = h / group;
+        int gi = h - kh * group;
+        float M = -1e30f, total = 0.0f;
+        float *out = s->so + (size_t)h * (size_t)hd;
+        for (ti = 0; ti < ntiles; ti++) {
+            size_t idx = ((size_t)kh * (size_t)m_used + (size_t)ti) *
+                         (size_t)group + (size_t)gi;
+            if (s->sa_dm[idx] > M) M = s->sa_dm[idx];
+        }
+        for (d = 0; d < hd; d++) out[d] = 0.0f;
+        for (ti = 0; ti < ntiles; ti++) {
+            size_t idx = ((size_t)kh * (size_t)m_used + (size_t)ti) *
+                         (size_t)group + (size_t)gi;
+            float f = q4_expf(s->sa_dm[idx] - M);
+            const float *p = s->sa_dpart +
+                (((size_t)kh * (size_t)m_used + (size_t)ti) *
+                 (size_t)group + (size_t)gi) * (size_t)hd;
+            total += s->sa_dl[idx] * f;
+            for (d = 0; d < hd; d++) out[d] += p[d] * f;
+        }
+        if (total <= 0.0f) total = 1.0f;
+        for (d = 0; d < hd; d++)
+            out[d] = out[d] / total *
+                q4_sigmoid(s->sgate[(size_t)h * (size_t)hd + (size_t)d]);
+    }
+    return 1;
+}
+
 void q4_sa_attend(q4_state *s, int l, int pos)
 {
     const q4_model *m = s->m;
@@ -115,6 +210,9 @@ void q4_sa_attend(q4_state *s, int l, int pos)
     memcpy(sc->k + (size_t)pos * kvd, s->skv, (size_t)kvd * 4);
     memcpy(sc->v + (size_t)pos * kvd, s->skv + kvd, (size_t)kvd * 4);
     memcpy(sc->idxk + (size_t)pos * idim, s->sidx_k, (size_t)idim * 4);
+
+    if (nb <= budget_blocks && sa_attend_tiled(s, l, NULL, n_tok))
+        return;
 
     if (nb <= budget_blocks) {
         for (i = 0; i < nb; i++) s->selblk[nblk_sel++] = i;
@@ -179,6 +277,9 @@ void q4_sa_attend(q4_state *s, int l, int pos)
             s->sel[nsel++] = t;
     }
     if (nsel > 1) qsort(s->sel, (size_t)nsel, sizeof(int), cmp_int);
+
+    if (sa_attend_tiled(s, l, s->sel, nsel))
+        return;
 
     scale = 1.0f / q4_sqrtf((float)hd);
     {

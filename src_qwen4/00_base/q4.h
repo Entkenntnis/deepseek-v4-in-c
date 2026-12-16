@@ -105,6 +105,7 @@ typedef struct {
 
 /* state */
 #define Q4_PLE_HIST 10
+#define Q4_ATTN_TILE 64
 
 typedef struct {
     float *S;       /* [v_heads][dk][dk] */
@@ -134,6 +135,8 @@ typedef struct {
     float *gqk, *gv, *ga, *gb, *gz, *gout, *comb;
     float *sq, *sqg, *sgate, *skv, *so, *sidx_q, *sidx_k, *idx_pool;
     float *scores_h, *hmx, *hsum;
+    float *sa_dpart, *sa_dm, *sa_dl;
+    int sa_dntiles, sa_dntasks, sa_dgroup;
     uint64_t *sa_heap;
     int nsel_cap;
     int *sel, *selblk;
