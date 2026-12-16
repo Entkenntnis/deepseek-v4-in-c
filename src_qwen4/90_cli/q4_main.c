@@ -18,6 +18,47 @@
 static volatile sig_atomic_t g_cancel = 0;
 static void on_cancel(int sig) { (void)sig; g_cancel = 1; }
 
+#ifdef _OPENMP
+/* OpenMP has no portable setter API for the wait policy, thread binding or
+ * places.  GCC's libgomp (and most other runtimes) reads these ICVs from the
+ * environment before main(), so install defaults and re-exec once before any
+ * OpenMP region is created.  Explicit user overrides are left untouched. */
+static int q4_set_omp_default(const char *name, const char *value)
+{
+    const char *cur = getenv(name);
+    if (cur && cur[0]) return 0;
+    return setenv(name, value, 1) == 0;
+}
+
+static void q4_apply_omp_defaults(int argc, char **argv)
+{
+    const char *done = getenv("QW4_OMP_DEFAULTS_APPLIED");
+    const char *user_bind = getenv("OMP_PROC_BIND");
+    int changed = 0;
+    (void)argc;
+    if (done && done[0]) return;
+    /* libgomp binds the main thread to one place before main() when
+     * OMP_PROC_BIND is set at startup.  Re-execing after that would inherit
+     * the single-CPU mask, so let an explicit binding take full control. */
+    if (user_bind && user_bind[0]) return;
+    changed |= q4_set_omp_default("OMP_PROC_BIND", "close");
+    changed |= q4_set_omp_default("OMP_PLACES", "cores");
+    /* A user-supplied spin count is also an explicit wait-behaviour override. */
+    {
+        const char *spin = getenv("GOMP_SPINCOUNT");
+        if (!spin || !spin[0])
+            changed |= q4_set_omp_default("OMP_WAIT_POLICY", "active");
+    }
+    if (!changed) return;
+    if (setenv("QW4_OMP_DEFAULTS_APPLIED", "1", 1) != 0) return;
+#ifdef __linux__
+    execv("/proc/self/exe", argv);
+#endif
+    execvp(argv[0], argv);
+    /* If exec fails, continue without the defaults instead of failing. */
+}
+#endif
+
 static double now_sec(void)
 {
     struct timespec ts;
@@ -273,6 +314,8 @@ int main(int argc, char **argv)
     if (ctx <= 0) ctx = 65536;
     if (prefill_batch < 1) prefill_batch = 1;
 #ifdef _OPENMP
+    q4_apply_omp_defaults(argc, argv);
+    omp_set_dynamic(0);
     if (threads > 0) omp_set_num_threads(threads);
 #else
     (void)threads;
