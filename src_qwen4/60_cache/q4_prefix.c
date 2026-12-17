@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 #define Q4_PREFIX_MAGIC   0x514F3450u /* "PQ4\0"-ish marker */
-#define Q4_PREFIX_VERSION 1u
+#define Q4_PREFIX_VERSION 2u
 
 typedef struct {
     uint32_t magic;
@@ -181,7 +181,9 @@ static size_t prefix_blob_size(const q4_state *s, int len)
         } else {
             size_t kvd = (size_t)c->kv_heads * (size_t)c->head_dim;
             size_t ied = (size_t)c->idx_head_dim;
-            int nb = s->sa[l].idxpool_nblk;
+            int block = c->idx_kpool > 0 ? c->idx_kpool : 4;
+            int nb = len / block + 1;
+            if (nb > s->sa[l].idxpool_nblk) nb = s->sa[l].idxpool_nblk;
             n += (size_t)len * (2 * kvd + ied) * sizeof(float);
             n += (size_t)nb * ied * sizeof(float);
             n += (size_t)nb;
@@ -232,7 +234,9 @@ static uint8_t *prefix_serialize(const q4_state *s, const int *tokens, int len,
         } else {
             size_t kvd = (size_t)c->kv_heads * (size_t)c->head_dim;
             size_t ied = (size_t)c->idx_head_dim;
-            int nb = s->sa[l].idxpool_nblk;
+            int block = c->idx_kpool > 0 ? c->idx_kpool : 4;
+            int nb = len / block + 1;
+            if (nb > s->sa[l].idxpool_nblk) nb = s->sa[l].idxpool_nblk;
             wr_bytes(&w, s->sa[l].k, (size_t)len * kvd * sizeof(float));
             wr_bytes(&w, s->sa[l].v, (size_t)len * kvd * sizeof(float));
             wr_bytes(&w, s->sa[l].idxk, (size_t)len * ied * sizeof(float));
@@ -305,7 +309,9 @@ static void prefix_restore_copy(q4_state *s, const uint8_t *blob, size_t size,
         } else {
             size_t kvd = (size_t)c->kv_heads * (size_t)c->head_dim;
             size_t ied = (size_t)c->idx_head_dim;
-            int nb = s->sa[l].idxpool_nblk;
+            int block = c->idx_kpool > 0 ? c->idx_kpool : 4;
+            int nb = len / block + 1;
+            if (nb > s->sa[l].idxpool_nblk) nb = s->sa[l].idxpool_nblk;
             (void)rd_bytes(&r, s->sa[l].k, (size_t)len * kvd * sizeof(float));
             (void)rd_bytes(&r, s->sa[l].v, (size_t)len * kvd * sizeof(float));
             (void)rd_bytes(&r, s->sa[l].idxk, (size_t)len * ied * sizeof(float));

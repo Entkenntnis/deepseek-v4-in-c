@@ -44,11 +44,15 @@ static void q4_apply_omp_defaults(int argc, char **argv)
     if (user_bind && user_bind[0]) return;
     changed |= q4_set_omp_default("OMP_PROC_BIND", "close");
     changed |= q4_set_omp_default("OMP_PLACES", "cores");
-    /* A user-supplied spin count is also an explicit wait-behaviour override. */
+    /* Use a finite spin instead of OMP_WAIT_POLICY=active (which spins
+     * forever).  This keeps back-to-back decode parallel regions fast, but
+     * lets workers sleep while the GPU prefills or the server waits for the
+     * next request.  An explicit GOMP_SPINCOUNT or OMP_WAIT_POLICY wins. */
     {
         const char *spin = getenv("GOMP_SPINCOUNT");
-        if (!spin || !spin[0])
-            changed |= q4_set_omp_default("OMP_WAIT_POLICY", "active");
+        const char *wait = getenv("OMP_WAIT_POLICY");
+        if ((!spin || !spin[0]) && (!wait || !wait[0]))
+            changed |= q4_set_omp_default("GOMP_SPINCOUNT", "1000000");
     }
     if (!changed) return;
     if (setenv("QW4_OMP_DEFAULTS_APPLIED", "1", 1) != 0) return;
@@ -158,6 +162,7 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, q4_vk *vk, char *args
     uint64_t seed = 42;
     char *save = NULL, *tok;
     int rc = 0, generated = 0, cached = 0, saved_system = 0;
+    int system_cache;
     const char *cache_src = "none";
     const char *reason = "length";
     double t0, t_prefill, prefill_elapsed;
@@ -186,6 +191,10 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, q4_vk *vk, char *args
     if (s->ctx < nt + gen) gen = s->ctx - nt;
     if (gen < 0) gen = 0;
     if (system_len < 0 || system_len > nt) system_len = 0;
+    /* Tiny chat-template headers are not worth a cache slot or an extra
+     * prefill chunk (which would force another weight pass on the GPU). */
+    system_cache = system_len;
+    if (system_cache < 128 || system_cache >= nt) system_cache = 0;
 
     t0 = now_sec();
     if (pc) q4_prefix_cache_apply(pc, s, tokens, nt, &cached, &cache_src);
@@ -200,8 +209,8 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, q4_vk *vk, char *args
            nt, gen, cached, cache_src);
     fflush(stdout);
 
-    if (pc && system_len > 0 && system_len == cached && cached > 0) {
-        q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+    if (pc && system_cache > 0 && system_cache == cached && cached > 0) {
+        q4_prefix_cache_store_disk(pc, s, tokens, system_cache);
         saved_system = 1;
     }
 
@@ -218,9 +227,9 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, q4_vk *vk, char *args
                 free(tokens); free(eos);
                 return;
             }
-            if (pc && !saved_system && system_len > 0 && i + 1 == system_len) {
+            if (pc && !saved_system && system_cache > 0 && i + 1 == system_cache) {
                 double ts = now_sec();
-                q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+                q4_prefix_cache_store_disk(pc, s, tokens, system_cache);
                 t_prefill += now_sec() - ts;
                 saved_system = 1;
             }
@@ -234,8 +243,8 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, q4_vk *vk, char *args
         while (i < nt) {
             int stop = nt;
             int n, want, r;
-            if (pc && !saved_system && system_len > i && system_len < stop)
-                stop = system_len;
+            if (pc && !saved_system && system_cache > i && system_cache < stop)
+                stop = system_cache;
             n = stop - i;
             if (n > chunk) n = chunk;
             want = (i + n == nt);
@@ -251,9 +260,9 @@ static void run_generate(q4_state *s, q4_prefix_cache *pc, q4_vk *vk, char *args
                 return;
             }
             i += n;
-            if (pc && !saved_system && system_len > 0 && i == system_len) {
+            if (pc && !saved_system && system_cache > 0 && i == system_cache) {
                 double ts = now_sec();
-                q4_prefix_cache_store_disk(pc, s, tokens, system_len);
+                q4_prefix_cache_store_disk(pc, s, tokens, system_cache);
                 t_prefill += now_sec() - ts;
                 saved_system = 1;
             }
