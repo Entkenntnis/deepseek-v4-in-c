@@ -1,0 +1,4 @@
+#version 450
+#extension GL_EXT_integer_dot_product : require
+#define GEMM_TYPE 13
+#include "gemm_i8_body.glsl"

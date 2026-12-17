@@ -46,7 +46,7 @@ PORT     ?= 8080
 CTX      ?= 65536
 TUI      ?= 1
 
-.PHONY: test serve server dummy-server qwen4 qwen4-vk tui demo e2e prefill bench-qwen4 bench-qwen4-decode bench-qwen4-64 kv clean
+.PHONY: test serve server dummy-server qwen4 qwen4-vk qwen4-cpu tui demo e2e prefill bench-qwen4 bench-qwen4-decode bench-qwen4-64 kv clean
 .SECONDARY: $(TEST_OBJ) $(REF_OBJ)
 
 test: $(TEST_BIN)
@@ -56,13 +56,12 @@ serve: $(BIN)/dsv4-serve
 
 qwen4: $(BIN)/qwen4
 qwen4-vk: $(BIN)/qwen4-vk
+qwen4-cpu: $(BIN)/qwen4-cpu
 
-$(BIN)/qwen4: $(Q4_OBJ)
-	@mkdir -p $(BIN)
-	$(CC) $^ -o $@ $(LDFLAGS)
-
-# Optional whole-prefill Vulkan backend.
-Q4_VK_SHADERS := gemm embed rmsnorm hc_act hc_gate hc_combine silu_mul \
+# Whole-prefill Vulkan backend is the default qwen4 build.
+Q4_VK_SHADERS := gemm gemm_q4k gemm_q5k gemm_q6k gemm_101 gemm_q8 gemm_bf16 gemm_f32 \
+                 gemm_i8_101 gemm_i8_q8 gemm_i8_q4k gemm_i8_q5k gemm_i8_q6k act_pack \
+                 embed rmsnorm hc_act hc_gate hc_combine silu_mul \
                  moe_sh_gate gdn_conv gdn_qknorm gdn_recur sa_prep sa_pool \
                  sa_index sa_attend moe_router moe_clear moe_count \
                  moe_prefix moe_scatter moe_gather moe_combine ple_select \
@@ -79,7 +78,7 @@ $(Q4_VK_OBJ): build/q4vkobj/%.o: src_qwen4/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DQ4_ENABLE_VK -Ibuild/q4vk $(DEPFLAGS) $(Q4_INCS) -c $< -o $@
 
-build/q4vk/%.spv: src_qwen4/85_vulkan/shaders/%.comp src_qwen4/85_vulkan/shaders/q4_common.glsl
+build/q4vk/%.spv: src_qwen4/85_vulkan/shaders/%.comp src_qwen4/85_vulkan/shaders/q4_common.glsl src_qwen4/85_vulkan/shaders/gemm_body.glsl src_qwen4/85_vulkan/shaders/gemm_i8_body.glsl
 	@mkdir -p build/q4vk
 	glslc -O --target-env=vulkan1.0 -Isrc_qwen4/85_vulkan/shaders -o $@ $<
 
@@ -87,6 +86,14 @@ build/q4vk/%_spv.h: build/q4vk/%.spv tools/spv_to_header.py
 	python3 tools/spv_to_header.py $< $@ q4vk_$*_spv
 
 build/q4vkobj/85_vulkan/q4_vk.o: $(Q4_VK_HDRS)
+
+$(BIN)/qwen4: $(Q4_VK_OBJ)
+	@mkdir -p $(BIN)
+	$(CC) $^ -o $@ $(LDFLAGS) $(VK_LDFLAGS)
+
+$(BIN)/qwen4-cpu: $(Q4_OBJ)
+	@mkdir -p $(BIN)
+	$(CC) $^ -o $@ $(LDFLAGS)
 
 $(Q4_OBJ): build/q4obj/%.o: src_qwen4/%.c
 	@mkdir -p $(dir $@)

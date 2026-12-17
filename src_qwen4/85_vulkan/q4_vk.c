@@ -12,6 +12,19 @@
 
 #include <vulkan/vulkan.h>
 #include "gemm_spv.h"
+#include "gemm_q4k_spv.h"
+#include "gemm_q5k_spv.h"
+#include "gemm_q6k_spv.h"
+#include "gemm_101_spv.h"
+#include "gemm_q8_spv.h"
+#include "gemm_bf16_spv.h"
+#include "gemm_f32_spv.h"
+#include "gemm_i8_101_spv.h"
+#include "gemm_i8_q8_spv.h"
+#include "gemm_i8_q4k_spv.h"
+#include "gemm_i8_q5k_spv.h"
+#include "gemm_i8_q6k_spv.h"
+#include "act_pack_spv.h"
 #include "embed_spv.h"
 #include "rmsnorm_spv.h"
 #include "hc_act_spv.h"
@@ -44,7 +57,10 @@
 #define VK_PLE_CHUNKS 5
 
 enum {
-    P_GEMM, P_EMBED, P_RMSNORM, P_HC_ACT, P_HC_GATE, P_HC_COMBINE,
+    P_GEMM, P_GEMM_Q4K, P_GEMM_Q5K, P_GEMM_Q6K, P_GEMM_101,
+    P_GEMM_Q8, P_GEMM_BF16, P_GEMM_F32,
+    P_GEMM_I8_101, P_GEMM_I8_Q8, P_GEMM_I8_Q4K, P_GEMM_I8_Q5K, P_GEMM_I8_Q6K,
+    P_ACT_PACK, P_EMBED, P_RMSNORM, P_HC_ACT, P_HC_GATE, P_HC_COMBINE,
     P_SILU_MUL, P_MOE_SH_GATE, P_GDN_CONV, P_GDN_QKNORM, P_GDN_RECUR,
     P_SA_PREP, P_SA_POOL, P_SA_INDEX, P_SA_ATTEND, P_MOE_ROUTER,
     P_MOE_CLEAR, P_MOE_COUNT, P_MOE_PREFIX, P_MOE_SCATTER, P_MOE_GATHER,
@@ -93,6 +109,7 @@ struct q4_vk {
     VkDeviceSize max_sb_range;
     PFN_vkGetMemoryHostPointerPropertiesEXT get_host_props;
     char devname[256];
+    int use_i8;
 
     VkCommandPool cpool;
     VkCommandBuffer cmd;
@@ -130,6 +147,12 @@ struct q4_vk {
     size_t off_exp_x, off_exp_g, off_exp_u, off_exp_d;
     size_t off_selblk, off_heap_s, off_heap_i, off_ple_rows;
     size_t off_logits, off_hist, off_invfreq, off_ple_meta;
+    size_t off_xq, off_xsc, off_xfs;
+    int max_cols;
+    int act_valid;
+    size_t act_xbase;
+    uint32_t act_xoff, act_xstride, act_cols;
+    int act_ntok;
     size_t *off_gdn_s, *off_gdn_conv;
     size_t *off_sa_k, *off_sa_v, *off_sa_idxk, *off_sa_pool, *off_sa_ok;
 };
@@ -205,6 +228,8 @@ static int vk_open(q4_vk *v, char *err, size_t errlen)
     VkPhysicalDevice *pd = calloc(np, sizeof(*pd));
     if (!pd) return -1;
     if (vkEnumeratePhysicalDevices(v->inst, &np, pd) != VK_SUCCESS) np = 0;
+    int want_i8 = 1;
+    { const char *e = getenv("QW4_VK_INT8"); if (e && e[0] == '0') want_i8 = 0; }
     int found = 0;
     for (uint32_t i = 0; i < np && !found; i++) {
         if (!ext_supported(pd[i], VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
@@ -236,7 +261,32 @@ static int vk_open(q4_vk *v, char *err, size_t errlen)
             if (qf[q].queueFlags & VK_QUEUE_COMPUTE_BIT) { qfam = q; break; }
         free(qf);
         if (qfam == UINT32_MAX) continue;
-        const char *exts[] = { VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME };
+        int have_i8 = 0;
+        if (want_i8 && ext_supported(pd[i], VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)) {
+            VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR idf;
+            memset(&idf, 0, sizeof idf);
+            idf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
+            VkPhysicalDeviceFeatures2 f2;
+            memset(&f2, 0, sizeof f2);
+            f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            f2.pNext = &idf;
+            vkGetPhysicalDeviceFeatures2(pd[i], &f2);
+            VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR idp;
+            memset(&idp, 0, sizeof idp);
+            idp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES_KHR;
+            VkPhysicalDeviceProperties2 p2i;
+            memset(&p2i, 0, sizeof p2i);
+            p2i.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2i.pNext = &idp;
+            vkGetPhysicalDeviceProperties2(pd[i], &p2i);
+            if (idf.shaderIntegerDotProduct &&
+                idp.integerDotProduct4x8BitPackedSignedAccelerated)
+                have_i8 = 1;
+        }
+        const char *exts[2];
+        uint32_t next_ext = 0;
+        exts[next_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+        if (have_i8) exts[next_ext++] = VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME;
         float prio = 1.0f;
         VkDeviceQueueCreateInfo qci;
         memset(&qci, 0, sizeof qci);
@@ -247,14 +297,27 @@ static int vk_open(q4_vk *v, char *err, size_t errlen)
         VkPhysicalDeviceFeatures feat;
         memset(&feat, 0, sizeof feat);
         feat.shaderInt64 = VK_TRUE;
+        VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR idf2;
+        memset(&idf2, 0, sizeof idf2);
+        idf2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
+        idf2.shaderIntegerDotProduct = VK_TRUE;
+        VkPhysicalDeviceFeatures2 feat2;
+        memset(&feat2, 0, sizeof feat2);
+        feat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        feat2.features = feat;
         VkDeviceCreateInfo dci;
         memset(&dci, 0, sizeof dci);
         dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         dci.queueCreateInfoCount = 1;
         dci.pQueueCreateInfos = &qci;
-        dci.enabledExtensionCount = 1;
+        dci.enabledExtensionCount = next_ext;
         dci.ppEnabledExtensionNames = exts;
-        dci.pEnabledFeatures = &feat;
+        if (have_i8) {
+            feat2.pNext = &idf2;
+            dci.pNext = &feat2;
+        } else {
+            dci.pEnabledFeatures = &feat;
+        }
         if (vkCreateDevice(pd[i], &dci, NULL, &v->dev) != VK_SUCCESS) continue;
         v->get_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)
             vkGetDeviceProcAddr(v->dev, "vkGetMemoryHostPointerPropertiesEXT");
@@ -268,6 +331,7 @@ static int vk_open(q4_vk *v, char *err, size_t errlen)
         v->mp = mp;
         v->import_align = hp.minImportedHostPointerAlignment;
         v->max_sb_range = props.limits.maxStorageBufferRange;
+        v->use_i8 = have_i8;
         snprintf(v->devname, sizeof(v->devname), "%s", props.deviceName);
         vkGetDeviceQueue(v->dev, qfam, 0, &v->queue);
         found = 1;
@@ -397,7 +461,23 @@ static int vk_setup(q4_vk *v, char *err, size_t errlen)
         snprintf(err, errlen, "descriptor pool failed"); return -1;
     }
     struct { const uint32_t *c; size_t n; } sh[P_COUNT];
+    memset(sh, 0, sizeof sh);
     sh[P_GEMM] = (typeof(sh[0])){ q4vk_gemm_spv, q4vk_gemm_spv_len };
+    sh[P_GEMM_Q4K] = (typeof(sh[0])){ q4vk_gemm_q4k_spv, q4vk_gemm_q4k_spv_len };
+    sh[P_GEMM_Q5K] = (typeof(sh[0])){ q4vk_gemm_q5k_spv, q4vk_gemm_q5k_spv_len };
+    sh[P_GEMM_Q6K] = (typeof(sh[0])){ q4vk_gemm_q6k_spv, q4vk_gemm_q6k_spv_len };
+    sh[P_GEMM_101] = (typeof(sh[0])){ q4vk_gemm_101_spv, q4vk_gemm_101_spv_len };
+    sh[P_GEMM_Q8] = (typeof(sh[0])){ q4vk_gemm_q8_spv, q4vk_gemm_q8_spv_len };
+    sh[P_GEMM_BF16] = (typeof(sh[0])){ q4vk_gemm_bf16_spv, q4vk_gemm_bf16_spv_len };
+    sh[P_GEMM_F32] = (typeof(sh[0])){ q4vk_gemm_f32_spv, q4vk_gemm_f32_spv_len };
+    if (v->use_i8) {
+        sh[P_GEMM_I8_101] = (typeof(sh[0])){ q4vk_gemm_i8_101_spv, q4vk_gemm_i8_101_spv_len };
+        sh[P_GEMM_I8_Q8] = (typeof(sh[0])){ q4vk_gemm_i8_q8_spv, q4vk_gemm_i8_q8_spv_len };
+        sh[P_GEMM_I8_Q4K] = (typeof(sh[0])){ q4vk_gemm_i8_q4k_spv, q4vk_gemm_i8_q4k_spv_len };
+        sh[P_GEMM_I8_Q5K] = (typeof(sh[0])){ q4vk_gemm_i8_q5k_spv, q4vk_gemm_i8_q5k_spv_len };
+        sh[P_GEMM_I8_Q6K] = (typeof(sh[0])){ q4vk_gemm_i8_q6k_spv, q4vk_gemm_i8_q6k_spv_len };
+        sh[P_ACT_PACK] = (typeof(sh[0])){ q4vk_act_pack_spv, q4vk_act_pack_spv_len };
+    }
     sh[P_EMBED] = (typeof(sh[0])){ q4vk_embed_spv, q4vk_embed_spv_len };
     sh[P_RMSNORM] = (typeof(sh[0])){ q4vk_rmsnorm_spv, q4vk_rmsnorm_spv_len };
     sh[P_HC_ACT] = (typeof(sh[0])){ q4vk_hc_act_spv, q4vk_hc_act_spv_len };
@@ -425,6 +505,7 @@ static int vk_setup(q4_vk *v, char *err, size_t errlen)
     sh[P_PLE_CONV] = (typeof(sh[0])){ q4vk_ple_conv_spv, q4vk_ple_conv_spv_len };
     sh[P_PLE_HIST] = (typeof(sh[0])){ q4vk_ple_hist_spv, q4vk_ple_hist_spv_len };
     for (int i = 0; i < P_COUNT; i++) {
+        if (!sh[i].c) continue;
         if (make_pipeline(v, sh[i].c, sh[i].n, &v->pipe[i]) != 0) {
             snprintf(err, errlen, "pipeline %d failed", i); return -1;
         }
@@ -614,6 +695,8 @@ static int cmd_submit_wait(q4_vk *v)
 static int dispatch(q4_vk *v, int pipe, const Q4Bind in[VK_NBUF], Q4PC pc,
                     uint32_t gx, uint32_t gy, uint32_t gz)
 {
+    if (!(pipe >= P_GEMM_I8_101 && pipe <= P_GEMM_I8_Q6K))
+        v->act_valid = 0;
     VkDescriptorSetAllocateInfo ai;
     memset(&ai, 0, sizeof ai);
     ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -682,6 +765,18 @@ static int layout_arena(q4_vk *v, size_t *total)
     if (k < 1) k = 1;
     int ff = c->moe_ff;
     int total_assign = B * k;
+    int max_cols = nembd;
+    if (hc_dim > max_cols) max_cols = hc_dim;
+    if (qk_dim > max_cols) max_cols = qk_dim;
+    if (v_dim > max_cols) max_cols = v_dim;
+    if (sq_dim > max_cols) max_cols = sq_dim;
+    if (idx_q_dim > max_cols) max_cols = idx_q_dim;
+    if (ple_dim > max_cols) max_cols = ple_dim;
+    if (ff > max_cols) max_cols = ff;
+    if (lo_stride > max_cols) max_cols = lo_stride;
+    if (idim > max_cols) max_cols = idim;
+    max_cols = (max_cols + 31) & ~31;
+    v->max_cols = max_cols;
     size_t t = 0;
 
 #define AF(field, count) v->field = aoff(&t, (size_t)(count) * sizeof(float))
@@ -735,6 +830,9 @@ static int layout_arena(q4_vk *v, size_t *total)
     AU(off_hist, ctx);
     AF(off_invfreq, c->rope_dim / 2 + 2);
     AU(off_ple_meta, 272);
+    v->off_xq = aoff(&t, (size_t)B * (size_t)max_cols);
+    v->off_xsc = aoff(&t, (size_t)B * (size_t)(max_cols / 32) * sizeof(float));
+    v->off_xfs = aoff(&t, (size_t)B * (size_t)(max_cols / 32) * sizeof(float));
 
     v->off_gdn_s = calloc((size_t)c->n_layer, sizeof(size_t));
     v->off_gdn_conv = calloc((size_t)c->n_layer, sizeof(size_t));
@@ -921,6 +1019,45 @@ static int bind_vec(const q4_vk *v, const void *ptr, Q4Bind *b)
     return bind_const_ptr(v, ptr, b, &ok);
 }
 
+static int q4_type_i8_ok(int type, int cols)
+{
+    if (cols <= 0 || (cols & 31)) return 0;
+    switch (type) {
+    case Q4_D32: case Q4_Q8_0: return 1;
+    case Q4_Q4_K: case Q4_Q5_K: case Q4_Q6_K: return (cols & 255) == 0;
+    default: return 0;
+    }
+}
+
+static int rec_pack_act(q4_vk *v, size_t xbase, uint32_t xoff,
+                        uint32_t xstride, int n_tok, uint32_t cols)
+{
+    if (v->act_valid && v->act_xbase == xbase && v->act_xoff == xoff &&
+        v->act_xstride == xstride && v->act_cols == cols && v->act_ntok == n_tok)
+        return 0;
+    Q4PC pc = {{0}};
+    Q4Bind in[VK_NBUF];
+    memset(in, 0, sizeof(in));
+    in[1] = bind_arena(v, xbase);
+    in[2] = bind_arena(v, v->off_xq);
+    in[3] = bind_arena(v, v->off_xsc);
+    in[4] = bind_arena(v, v->off_xfs);
+    pcu(&pc, 0, (uint32_t)n_tok);
+    pcu(&pc, 1, cols);
+    pcu(&pc, 2, xoff);
+    pcu(&pc, 3, xstride);
+    uint32_t blocks = (uint32_t)n_tok * (cols >> 5u);
+    if (dispatch(v, P_ACT_PACK, in, pc, cdiv32(blocks, 8), 1, 1) != 0)
+        return -1;
+    v->act_valid = 1;
+    v->act_xbase = xbase;
+    v->act_xoff = xoff;
+    v->act_xstride = xstride;
+    v->act_cols = cols;
+    v->act_ntok = n_tok;
+    return 0;
+}
+
 static int rec_gemm(q4_vk *v, const q4_mat *m, uint32_t rows,
                     size_t xbase, uint32_t xoff, uint32_t xstride,
                     size_t ybase, uint32_t yoff, uint32_t ystride,
@@ -930,6 +1067,39 @@ static int rec_gemm(q4_vk *v, const q4_mat *m, uint32_t rows,
     Q4Bind in[VK_NBUF];
     memset(in, 0, sizeof(in));
     uint32_t woff = 0;
+    int use_i8 = v->use_i8 && n_tok > 0 && n_tok <= v->max_batch &&
+                 m->cols > 0 && m->cols <= v->max_cols &&
+                 q4_type_i8_ok(m->type, m->cols);
+    if (use_i8) {
+        if (bind_weight(v, m, &in[0], &woff) != 0) return -1;
+        if (rec_pack_act(v, xbase, xoff, xstride, n_tok,
+                         (uint32_t)m->cols) != 0) return -1;
+        in[1] = bind_arena(v, v->off_xq);
+        in[2] = bind_arena(v, ybase);
+        in[3] = bind_arena(v, v->off_xsc);
+        in[4] = bind_arena(v, v->off_xfs);
+        pcu(&pc, 0, rows);
+        pcu(&pc, 1, (uint32_t)m->cols);
+        pcu(&pc, 2, (uint32_t)n_tok);
+        pcu(&pc, 3, (uint32_t)m->type);
+        pcu(&pc, 4, woff);
+        pcu(&pc, 5, wrow0);
+        pcu(&pc, 6, ystride);
+        pcu(&pc, 7, yoff);
+        int pipe;
+        switch (m->type) {
+        case Q4_D32: pipe = P_GEMM_I8_101; break;
+        case Q4_Q8_0: pipe = P_GEMM_I8_Q8; break;
+        case Q4_Q4_K: pipe = P_GEMM_I8_Q4K; break;
+        case Q4_Q5_K: pipe = P_GEMM_I8_Q5K; break;
+        default: pipe = P_GEMM_I8_Q6K; break;
+        }
+        uint32_t rpt = (m->type == Q4_D32 || m->type == Q4_Q8_0) ? 64u : 32u;
+        if (dispatch(v, pipe, in, pc, cdiv32((uint32_t)n_tok, 64),
+                     cdiv32(rows, rpt), 1) != 0) return -1;
+        if (v->act_valid && ybase == v->act_xbase) v->act_valid = 0;
+        return 0;
+    }
     if (bind_weight(v, m, &in[0], &woff) != 0) return -1;
     in[1] = bind_arena(v, xbase);
     in[2] = bind_arena(v, ybase);
@@ -943,7 +1113,18 @@ static int rec_gemm(q4_vk *v, const q4_mat *m, uint32_t rows,
     pcu(&pc, 7, ystride);
     pcu(&pc, 8, xoff);
     pcu(&pc, 9, yoff);
-    return dispatch(v, P_GEMM, in, pc, cdiv32((uint32_t)n_tok, 64),
+    int pipe = P_GEMM;
+    switch (m->type) {
+    case Q4_Q4_K: pipe = P_GEMM_Q4K; break;
+    case Q4_Q5_K: pipe = P_GEMM_Q5K; break;
+    case Q4_Q6_K: pipe = P_GEMM_Q6K; break;
+    case Q4_D32: pipe = P_GEMM_101; break;
+    case Q4_Q8_0: pipe = P_GEMM_Q8; break;
+    case Q4_BF16: pipe = P_GEMM_BF16; break;
+    case Q4_F32: pipe = P_GEMM_F32; break;
+    default: break;
+    }
+    return dispatch(v, pipe, in, pc, cdiv32((uint32_t)n_tok, 64),
                     cdiv32(rows, 32), 1);
 }
 

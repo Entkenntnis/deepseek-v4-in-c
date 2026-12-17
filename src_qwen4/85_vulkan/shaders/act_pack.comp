@@ -1,0 +1,58 @@
+#version 450
+#include "q4_common.glsl"
+layout(local_size_x = 256) in;
+shared float sh_amax[256];
+shared float sh_sum[256];
+shared uint sh_qb[256];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint warp = tid >> 5u;
+    uint lane = tid & 31u;
+    uint n_rows = P(0), cols = P(1), x_off = P(2), x_stride = P(3);
+    uint nb32 = cols >> 5u;
+    uint total = n_rows * nb32;
+    uint bi = gl_WorkGroupID.x * 8u + warp;
+    bool is_active = bi < total;
+    float xv = 0.0;
+    if (is_active) {
+        uint row = bi / nb32;
+        uint b = bi - row * nb32;
+        uint src = x_off + row * x_stride + (b << 5u) + lane;
+        xv = F1(src);
+    }
+    sh_amax[tid] = abs(xv);
+    sh_sum[tid] = xv;
+    barrier();
+    for (uint off = 16u; off > 0u; off >>= 1u) {
+        float oa = 0.0, os = 0.0;
+        if (lane + off < 32u) {
+            oa = sh_amax[warp * 32u + lane + off];
+            os = sh_sum[warp * 32u + lane + off];
+        }
+        sh_amax[tid] = max(sh_amax[tid], oa);
+        sh_sum[tid] = sh_sum[tid] + os;
+        barrier();
+    }
+    float amax = sh_amax[warp * 32u];
+    float fsum = sh_sum[warp * 32u];
+    float s = amax / 127.0;
+    if (s < 1e-12) s = 1e-12;
+    float qf = clamp(xv / s, -127.0, 127.0);
+    int qi = int(roundEven(qf));
+    sh_qb[tid] = uint(qi) & 255u;
+    barrier();
+    if (is_active) {
+        if (lane < 8u) {
+            uint b0 = sh_qb[warp * 32u + lane * 4u + 0u];
+            uint b1 = sh_qb[warp * 32u + lane * 4u + 1u];
+            uint b2 = sh_qb[warp * 32u + lane * 4u + 2u];
+            uint b3 = sh_qb[warp * 32u + lane * 4u + 3u];
+            e2[bi * 8u + lane] = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+        }
+        if (lane == 0u) {
+            S3(bi, s);
+            S4(bi, fsum);
+        }
+    }
+}

@@ -297,7 +297,11 @@ int main(int argc, char **argv)
     q4_state *state;
     q4_prefix_cache *prefix_cache = NULL;
     q4_vk *vk = NULL;
-    int want_vk = 0;
+#ifdef Q4_ENABLE_VK
+    int want_vk = 1, require_vk = 0;
+#else
+    int want_vk = 0, require_vk = 0;
+#endif
     char *line = NULL;
     size_t cap = 0;
     ssize_t nread;
@@ -309,10 +313,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--prefill-batch") && i + 1 < argc) prefill_batch = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--prefix-cache-dir") && i + 1 < argc) prefix_dir = argv[++i];
         else if (!strcmp(argv[i], "--prefix-cache-slots") && i + 1 < argc) prefix_slots = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--vk-prefill")) want_vk = 1;
+        else if (!strcmp(argv[i], "--vk-prefill")) { want_vk = 1; require_vk = 1; }
+        else if (!strcmp(argv[i], "--no-vk-prefill")) want_vk = 0;
         else if (!strcmp(argv[i], "--help")) {
             printf("usage: %s --model <dir-or-gguf> [--ctx N] [--threads N] [--prefill-batch N]"
-                   " [--prefix-cache-dir DIR] [--prefix-cache-slots N] [--vk-prefill]\n", argv[0]);
+                   " [--prefix-cache-dir DIR] [--prefix-cache-slots N]"
+                   " [--vk-prefill|--no-vk-prefill]\n", argv[0]);
             return 0;
         }
     }
@@ -342,12 +348,16 @@ int main(int argc, char **argv)
     }
     if (want_vk) {
         if (q4_vk_init(&vk, &model, ctx, prefill_batch, err, sizeof(err)) != 0) {
-            fprintf(stderr, "qwen4: Vulkan prefill unavailable: %s\n", err);
-            q4_state_free(state);
-            q4_model_free(&model);
-            return 1;
+            if (require_vk) {
+                fprintf(stderr, "qwen4: Vulkan prefill unavailable: %s\n", err);
+                q4_state_free(state);
+                q4_model_free(&model);
+                return 1;
+            }
+            fprintf(stderr, "qwen4: Vulkan prefill unavailable (%s); using CPU prefill\n", err);
+        } else {
+            fprintf(stderr, "qwen4: VK prefill enabled\n");
         }
-        fprintf(stderr, "qwen4: VK prefill enabled\n");
     }
     if (prefix_dir && *prefix_dir) {
         prefix_cache = q4_prefix_cache_new(state, prefix_dir, prefix_slots);

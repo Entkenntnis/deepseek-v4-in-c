@@ -1,0 +1,3 @@
+#version 450
+#define GEMM_TYPE 0
+#include "gemm_body.glsl"
